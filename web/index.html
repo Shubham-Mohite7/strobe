@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Circuit Sandbox — Canvas Prototype</title>
+    <style>
+      :root {
+        --bg: #000000;
+        --surface: rgba(10, 10, 10, 0.82);
+        --line: #2a2418;
+        --gold: #d4af37;
+        --gold-bright: #f0cf65;
+        --gold-dim: #8a7326;
+        --text: #e8e2d0;
+        --text-dim: #8c8572;
+        --danger: #b4443a;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Inter", system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      #toolbar {
+        position: fixed;
+        top: 16px;
+        left: 16px;
+        right: 16px;
+        z-index: 10;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 20px;
+        align-items: center;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        padding: 8px 14px;
+        border-radius: 4px;
+        backdrop-filter: blur(12px);
+      }
+      .control-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        padding-right: 20px;
+        border-right: 1px solid var(--line);
+      }
+      .control-group:last-of-type {
+        padding-right: 0;
+        border-right: 0;
+      }
+      .group-label {
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--gold-dim);
+        margin: 0 6px 0 0;
+      }
+      button {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid transparent;
+        border-radius: 3px;
+        padding: 6px 10px;
+        font: inherit;
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+        transition: color 0.15s, border-color 0.15s, background 0.15s;
+      }
+      button:hover:not(:disabled) {
+        color: var(--gold-bright);
+        border-color: var(--gold-dim);
+        background: rgba(212, 175, 55, 0.06);
+      }
+      button:active:not(:disabled) { background: rgba(212, 175, 55, 0.14); }
+      button:focus-visible, select:focus-visible {
+        outline: 1px solid var(--gold);
+        outline-offset: 2px;
+      }
+      button:disabled { opacity: 0.3; cursor: default; }
+      #btn-play {
+        color: var(--gold);
+        border-color: var(--gold-dim);
+      }
+      #btn-delete { color: var(--text-dim); }
+      #btn-delete:hover:not(:disabled) {
+        color: #e07a6f;
+        border-color: var(--danger);
+        background: rgba(180, 68, 58, 0.08);
+      }
+      select {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        padding: 5px 8px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      select:hover { border-color: var(--gold-dim); }
+      select option { background: #0a0a0a; color: var(--text); }
+      #hud {
+        flex: 1 1 220px;
+        min-width: 180px;
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        color: var(--text-dim);
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      @media (max-width: 600px) {
+        #toolbar { top: 8px; left: 8px; right: 8px; padding: 8px; gap: 4px 10px; }
+        .control-group { padding-right: 10px; }
+        button { padding: 6px 8px; }
+        #hud { flex-basis: 100%; text-align: left; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="toolbar" role="toolbar" aria-label="Simulation controls">
+      <div class="control-group" aria-label="Add components">
+        <span class="group-label">Add</span>
+        <button id="btn-switch" title="Add a switch">Switch</button>
+        <button id="btn-and" title="Add an AND gate">AND</button>
+        <button id="btn-or" title="Add an OR gate">OR</button>
+        <button id="btn-not" title="Add a NOT gate">NOT</button>
+        <button id="btn-xor" title="Add an XOR gate">XOR</button>
+        <button id="btn-add-input" title="Add an input to the selected AND, OR, or XOR gate">+ input</button>
+        <button id="btn-output" title="Add an output/LED component">Output</button>
+        <button id="btn-half-adder" title="Add a half adder module">Half adder</button>
+        <button id="btn-mux" title="Add a 2:1 multiplexer module">2:1 MUX</button>
+        <button id="btn-clock" title="Add a clock">Clock</button>
+        <button id="btn-dff" title="Add a D flip-flop">DFF</button>
+      </div>
+      <div class="control-group" aria-label="Reusable modules">
+        <button id="btn-new-module" title="Create a reusable module">New module</button>
+        <select id="sel-module" aria-label="Module library">
+          <option value="">Module library</option>
+        </select>
+        <button id="btn-edit-module" title="Edit the selected module" disabled>Edit</button>
+        <button id="btn-add-module" title="Add the selected module to the schematic" disabled>Add module</button>
+        <button id="btn-finish-module" title="Finish editing this module" hidden>Done</button>
+        <button id="btn-port-input" title="Add an input port" hidden>Input</button>
+        <button id="btn-port-output" title="Add an output port" hidden>Output</button>
+        <button id="btn-port-inout" title="Add an inout port" hidden>Inout</button>
+      </div>
+      <div class="control-group" aria-label="Simulation playback">
+        <span class="group-label">Run</span>
+        <button id="btn-play">Pause</button>
+        <button id="btn-step">+1 Tick</button>
+        <button id="btn-next-ev">Next Event</button>
+        <label class="group-label" for="sel-speed" style="margin-left:8px;">Speed</label>
+        <select id="sel-speed">
+          <option value="2">Slow (2/s)</option>
+          <option value="10" selected>Normal (10/s)</option>
+          <option value="60">Fast (60/s)</option>
+        </select>
+      </div>
+      <div class="control-group" aria-label="Edit schematic">
+        <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" disabled>Rotate ↶</button>
+        <button id="btn-rotate-cw" title="Rotate the selected component clockwise" disabled>Rotate ↷</button>
+        <button id="btn-bundle" title="Group two or more selected wires as a visual bus" disabled>Bundle wires</button>
+        <button id="btn-unbundle" title="Remove visual bus grouping from selected wires" disabled>Unbundle</button>
+        <button id="btn-delete" title="Delete the selected wires or component" disabled>Delete selected</button>
+      </div>
+      <div class="control-group" aria-label="Circuit files">
+        <button id="btn-export" title="Export the circuit to a JSON file">Export</button>
+        <button id="btn-import" title="Import a circuit from a JSON file">Import</button>
+        <input id="file-import" type="file" accept=".json,application/json" hidden />
+      </div>
+      <span id="hud"></span>
+    </div>
+    <canvas id="sim-canvas"></canvas>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
