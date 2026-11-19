@@ -1170,7 +1170,6 @@ canvas.addEventListener("pointerup", (e) => {
     const sw = interaction.dragNode;
     sw.value = sw.value === STATE_ONE ? STATE_ZERO : STATE_ONE;
     sim.drive_input(0n, sw.driverId, sw.pins[0].netId, sw.value);
-    sim.step(1_000);
   }
 
   interaction.mode = "idle";
