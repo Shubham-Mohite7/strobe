@@ -6,10 +6,12 @@ const ctx = canvas.getContext("2d");
 const hud = document.getElementById("hud");
 
 const GRID = 20;
-const MAX_NETS = 256;
+const MAX_NETS = 4096;
 const MAX_NODES = 4096;
 const MAX_MODULES = 256;
 const MAX_PROJECT_BYTES = 1_048_576;
+const MAX_MEMORY_WORDS = 131_072;
+const MAX_MEMORY_IMAGE_CHARS = 1_048_576;
 const MAX_U32 = 0xffff_ffff;
 const MAX_U64 = 0xffff_ffff_ffff_ffffn;
 const SWITCH_DRIVER_BASE = 10_000; // High IDs avoid colliding with primitive IDs
@@ -260,6 +262,44 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       ],
     };
   }
+  if (type === "memory") {
+    const addressWidth = properties.addressWidth;
+    const wordWidth = properties.wordWidth;
+    const addressPins = Array.from({ length: addressWidth }, (_, bit) =>
+      pin(`address${bit}`, "in", 0, 0, `A${bit}`)
+    );
+    const dataInPins = Array.from({ length: wordWidth }, (_, bit) =>
+      pin(`dataIn${bit}`, "in", 0, 0, `DI${bit}`)
+    );
+    const leftPins = [
+      ...addressPins,
+      ...dataInPins,
+      pin("writeEnable", "in", 0, 0, "WE"),
+      pin("clock", "in", 0, 0, "CLK"),
+    ];
+    const dataOutPins = Array.from({ length: wordWidth }, (_, bit) =>
+      pin(`dataOut${bit}`, "out", 132, 0, `DO${bit}`)
+    );
+    const height = Math.max(120, (Math.max(leftPins.length, dataOutPins.length) + 1) * 20);
+    leftPins.forEach((memoryPin, index) => {
+      memoryPin.oy = ((index + 1) * height) / (leftPins.length + 1);
+    });
+    dataOutPins.forEach((memoryPin, index) => {
+      memoryPin.oy = ((index + 1) * height) / (dataOutPins.length + 1);
+    });
+    return {
+      id,
+      type,
+      x,
+      y,
+      w: 132,
+      h: height,
+      addressWidth,
+      wordWidth,
+      hexImage: properties.hexImage,
+      pins: [...leftPins, ...dataOutPins],
+    };
+  }
   if (type === "output") {
     return {
       id,
@@ -373,6 +413,114 @@ function createModuleNode(type, x, y) {
   return node;
 }
 
+function parseMemoryImage(image, wordWidth, depth) {
+  if (typeof image !== "string" || image.length > MAX_MEMORY_IMAGE_CHARS) {
+    throw new Error("RAM hex image must be text no larger than 1 MiB");
+  }
+  const tokens = image.trim() ? image.trim().split(/[\s,]+/) : [];
+  if (tokens.length > depth) throw new Error(`RAM image exceeds its ${depth}-word capacity`);
+
+  const maxValue = (1n << BigInt(wordWidth)) - 1n;
+  const hexDigits = Math.ceil(wordWidth / 4);
+  const words = new BigUint64Array(depth);
+  const normalized = tokens.map((token, index) => {
+    const digits = token.replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]+$/.test(digits)) {
+      throw new Error(`RAM word ${index} is not a hexadecimal value`);
+    }
+    const value = BigInt(`0x${digits}`);
+    if (value > maxValue) {
+      throw new Error(`RAM word ${index} does not fit in ${wordWidth} bits`);
+    }
+    words[index] = value;
+    return value.toString(16).toUpperCase().padStart(hexDigits, "0");
+  });
+  return { words, hexImage: normalized.join("\n") };
+}
+
+let memoryDialogMode = null;
+let memoryDialogNodeId = null;
+
+function openMemoryDialog(mode) {
+  const node = mode === "edit"
+    ? nodes.find((candidate) => candidate.id === selectedNodeId && candidate.type === "memory")
+    : null;
+  if (mode === "edit" && !node) return;
+  memoryDialogMode = mode;
+  memoryDialogNodeId = node?.id ?? null;
+  document.getElementById("memory-dialog-title").textContent =
+    mode === "edit" ? "Edit RAM initializer" : "Configure RAM";
+  document.getElementById("memory-save").textContent =
+    mode === "edit" ? "Save image" : "Create RAM";
+  const addressWidthInput = document.getElementById("memory-address-width");
+  const wordWidthInput = document.getElementById("memory-word-width");
+  addressWidthInput.value = String(node?.addressWidth ?? 4);
+  wordWidthInput.value = String(node?.wordWidth ?? 8);
+  addressWidthInput.disabled = Boolean(node);
+  wordWidthInput.disabled = Boolean(node);
+  document.getElementById("memory-image").value = node?.hexImage ?? "";
+  document.getElementById("memory-dialog").showModal();
+}
+
+function saveMemoryDialog() {
+  const addressWidth = document.getElementById("memory-address-width").valueAsNumber;
+  const wordWidth = document.getElementById("memory-word-width").valueAsNumber;
+  if (!Number.isInteger(addressWidth) || addressWidth < 1 || addressWidth > 12) {
+    window.alert("RAM address width must be an integer from 1 to 12");
+    return;
+  }
+  if (!Number.isInteger(wordWidth) || wordWidth < 1 || wordWidth > 16) {
+    window.alert("RAM word width must be an integer from 1 to 16");
+    return;
+  }
+  try {
+    const parsedImage = parseMemoryImage(
+      document.getElementById("memory-image").value,
+      wordWidth,
+      2 ** addressWidth
+    );
+    if (memoryDialogMode === "edit") {
+      const node = nodes.find(
+        (candidate) => candidate.id === memoryDialogNodeId && candidate.type === "memory"
+      );
+      if (!node) throw new Error("The selected RAM no longer exists");
+      node.hexImage = parsedImage.hexImage;
+      statusMessage = `RAM ${node.id} initializer saved (${parsedImage.hexImage ? parsedImage.hexImage.split("\n").length : 0} words)`;
+    } else {
+      const netCount = addressWidth + wordWidth * 2 + 2;
+      if (nextNetId + netCount > MAX_NETS) {
+        throw new Error("Circuit exceeds the prototype MAX_NETS limit");
+      }
+      const node = makeNode(
+        "memory",
+        nextNodeId++,
+        snap(420),
+        snap(200),
+        { addressWidth, wordWidth, hexImage: parsedImage.hexImage },
+        allocNet
+      );
+      nodes.push(node);
+      selectedNodeId = node.id;
+      selectedWireIndices.clear();
+      statusMessage = `Created ${2 ** addressWidth} x ${wordWidth} RAM`;
+    }
+    rebuildWasmAndDriveSwitches();
+    document.getElementById("memory-dialog").close();
+    memoryDialogMode = null;
+    memoryDialogNodeId = null;
+  } catch (error) {
+    window.alert(`Could not save RAM image: ${error.message}`);
+  }
+}
+
+function editSelectedMemoryImage() {
+  openMemoryDialog("edit");
+}
+
+function createMemoryNode() {
+  openMemoryDialog("create");
+}
+
 function validIdentifier(name) {
   return typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(name);
 }
@@ -478,6 +626,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
   const primitives = [];
   const switchDrives = [];
   let moduleExpansionCount = 0;
+  let totalMemoryWords = 0;
   function addPrimitive(primitive) {
     if (primitives.length >= 16_384) {
       throw new Error("Flattened module hierarchy exceeds the primitive limit");
@@ -566,6 +715,31 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
           output: net(2),
           risingEdge: node.risingEdge,
           delay: node.delay,
+        });
+      } else if (node.type === "memory") {
+        const depth = 2 ** node.addressWidth;
+        totalMemoryWords += depth;
+        if (totalMemoryWords > MAX_MEMORY_WORDS) {
+          throw new Error(`Flattened RAM exceeds the ${MAX_MEMORY_WORDS}-word simulator limit`);
+        }
+        const addressEnd = node.addressWidth;
+        const dataInEnd = addressEnd + node.wordWidth;
+        const writeEnableIndex = dataInEnd;
+        const clockIndex = dataInEnd + 1;
+        addPrimitive({
+          type: "memory",
+          addressWidth: node.addressWidth,
+          wordWidth: node.wordWidth,
+          addressInputs: node.pins.slice(0, addressEnd).map((pin) => localNet(pin)),
+          dataInputs: node.pins.slice(addressEnd, dataInEnd).map((pin) => localNet(pin)),
+          writeEnable: localNet(node.pins[writeEnableIndex]),
+          clock: localNet(node.pins[clockIndex]),
+          dataOutputs: node.pins.slice(clockIndex + 1).map((pin) => localNet(pin)),
+          initialWords: parseMemoryImage(
+            node.hexImage,
+            node.wordWidth,
+            depth
+          ).words,
         });
       } else if (node.type === "output") {
         net(0);
@@ -736,6 +910,19 @@ function rebuildWasmAndDriveSwitches() {
         primitive.inputs[0],
         primitive.inputs[1],
         primitive.output
+      );
+    } else if (primitive.type === "memory") {
+      sim.add_memory(
+        primitiveId++,
+        primitive.addressWidth,
+        primitive.wordWidth,
+        0n,
+        new Uint32Array(primitive.addressInputs),
+        new Uint32Array(primitive.dataInputs),
+        primitive.writeEnable,
+        primitive.clock,
+        new Uint32Array(primitive.dataOutputs),
+        primitive.initialWords
       );
     } else {
       sim.add_gate(
@@ -931,6 +1118,13 @@ function nodeCloneProperties(node) {
   if (node.type === "dff") {
     return { risingEdge: node.risingEdge, delay: node.delay };
   }
+  if (node.type === "memory") {
+    return {
+      addressWidth: node.addressWidth,
+      wordWidth: node.wordWidth,
+      hexImage: node.hexImage,
+    };
+  }
   if (node.type === "port") {
     return { name: node.name, direction: node.direction };
   }
@@ -1038,6 +1232,16 @@ window.addEventListener("keydown", (e) => {
   }
 });
 document.getElementById("btn-delete").onclick = deleteSelected;
+document.getElementById("btn-edit-memory").onclick = editSelectedMemoryImage;
+document.getElementById("btn-memory").onclick = () => {
+  createMemoryNode();
+};
+document.getElementById("memory-save").onclick = saveMemoryDialog;
+document.getElementById("memory-cancel").onclick = () => {
+  document.getElementById("memory-dialog").close();
+  memoryDialogMode = null;
+  memoryDialogNodeId = null;
+};
 document.getElementById("btn-rotate-ccw").onclick = () => rotateSelectedNode(-90);
 document.getElementById("btn-rotate-cw").onclick = () => rotateSelectedNode(90);
 document.getElementById("btn-bundle").onclick = () => {
@@ -1383,6 +1587,11 @@ function serializeCircuitGraph(circuit) {
         saved.risingEdge = node.risingEdge;
         saved.delay = node.delay.toString();
       }
+      if (node.type === "memory") {
+        saved.addressWidth = node.addressWidth;
+        saved.wordWidth = node.wordWidth;
+        saved.hexImage = node.hexImage;
+      }
       if (["and", "or", "xor"].includes(node.type)) {
         saved.inputCount = node.pins.length - 1;
       }
@@ -1405,7 +1614,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 4,
+    version: 5,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -1467,6 +1676,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "moduleInstance",
         "clock",
         "dff",
+        "memory",
         "output",
       ].includes(saved.type)
     ) {
@@ -1494,6 +1704,25 @@ function readCircuitGraph(graph, modulePortSpecs) {
       }
       properties.risingEdge = saved.risingEdge;
       properties.delay = parseU64(saved.delay, "DFF delay");
+    } else if (saved.type === "memory") {
+      if (
+        !Number.isInteger(saved.addressWidth) ||
+        saved.addressWidth < 1 ||
+        saved.addressWidth > 12 ||
+        !Number.isInteger(saved.wordWidth) ||
+        saved.wordWidth < 1 ||
+        saved.wordWidth > 16
+      ) {
+        throw new Error(`RAM ${saved.id} has invalid dimensions`);
+      }
+      const parsedImage = parseMemoryImage(
+        saved.hexImage,
+        saved.wordWidth,
+        2 ** saved.addressWidth
+      );
+      properties.addressWidth = saved.addressWidth;
+      properties.wordWidth = saved.wordWidth;
+      properties.hexImage = parsedImage.hexImage;
     } else if (["and", "or", "xor"].includes(saved.type)) {
       if (saved.inputCount === undefined) {
         properties.inputCount = 2;
@@ -1583,7 +1812,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -1680,6 +1909,11 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
     if (sourceNode.type === "dff") {
       properties.risingEdge = sourceNode.risingEdge;
       properties.delay = sourceNode.delay;
+    }
+    if (sourceNode.type === "memory") {
+      properties.addressWidth = sourceNode.addressWidth;
+      properties.wordWidth = sourceNode.wordWidth;
+      properties.hexImage = sourceNode.hexImage;
     }
     if (["and", "or", "xor"].includes(sourceNode.type)) {
       properties.inputCount = sourceNode.pins.length - 1;
@@ -2027,7 +2261,12 @@ function render(nowMs = performance.now()) {
     ctx.font = "bold 12px monospace";
     if (node.type === "switch") {
       ctx.fillText(`SW: ${node.value === STATE_ONE ? "1" : "0"}`, node.x + 12, node.y + node.h / 2 + 4);
-    } else if (node.type === "halfAdder" || node.type === "mux2" || node.type === "moduleInstance") {
+    } else if (
+      node.type === "halfAdder" ||
+      node.type === "mux2" ||
+      node.type === "moduleInstance" ||
+      node.type === "memory"
+    ) {
       ctx.font = "bold 10px monospace";
       ctx.textAlign = "center";
       ctx.fillText(
@@ -2035,7 +2274,9 @@ function render(nowMs = performance.now()) {
           ? "HALF ADDER"
           : node.type === "mux2"
             ? "MUX 2:1"
-            : node.moduleName,
+            : node.type === "memory"
+              ? `RAM ${2 ** node.addressWidth} x ${node.wordWidth}`
+              : node.moduleName,
         node.x + node.w / 2,
         node.y + node.h / 2 + 4
       );
@@ -2086,6 +2327,8 @@ function render(nowMs = performance.now()) {
   document.getElementById("btn-delete").disabled =
     selectedWireIndices.size === 0 && selectedNodeId === null;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
+  document.getElementById("btn-edit-memory").disabled =
+    !selectedNode || selectedNode.type !== "memory";
   document.getElementById("btn-rotate-ccw").disabled = !selectedNode;
   document.getElementById("btn-rotate-cw").disabled = !selectedNode;
   document.getElementById("btn-add-input").disabled =

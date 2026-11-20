@@ -180,6 +180,11 @@ pub enum PrimitiveKind {
         q_state: Logic,
         prev_clk: Logic,
     },
+    /// Word-addressed RAM with combinational reads and rising-edge writes.
+    Memory {
+        address_width: u8,
+        word_width: u8,
+    },
     /// Self-toggling clock generator
     Clock {
         half_period: u64,
@@ -202,6 +207,8 @@ pub struct Primitive {
     pub inputs: Vec<u32>,
     pub outputs: Vec<u32>,
     pub kind: PrimitiveKind,
+    memory_words: Vec<u64>,
+    memory_prev_clk: Logic,
 }
 
 impl Primitive {
@@ -212,6 +219,8 @@ impl Primitive {
             inputs,
             outputs,
             kind,
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
         }
     }
 
@@ -238,6 +247,43 @@ impl Primitive {
                 q_state: Logic::Zero,
                 prev_clk: Logic::Zero,
             },
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
+        }
+    }
+
+    pub fn new_memory(
+        id: u32,
+        address_width: u8,
+        word_width: u8,
+        delay: u64,
+        address_nets: &[u32],
+        data_in_nets: &[u32],
+        write_enable_net: u32,
+        clock_net: u32,
+        data_out_nets: &[u32],
+        initial_words: &[u64],
+    ) -> Self {
+        let depth = 1usize << address_width;
+        let mut words = vec![0; depth];
+        let initialized = initial_words.len().min(depth);
+        words[..initialized].copy_from_slice(&initial_words[..initialized]);
+        let mut inputs = Vec::with_capacity(address_nets.len() + data_in_nets.len() + 2);
+        inputs.extend_from_slice(address_nets);
+        inputs.extend_from_slice(data_in_nets);
+        inputs.push(write_enable_net);
+        inputs.push(clock_net);
+        Self {
+            id,
+            delay,
+            inputs,
+            outputs: data_out_nets.to_vec(),
+            kind: PrimitiveKind::Memory {
+                address_width,
+                word_width,
+            },
+            memory_words: words,
+            memory_prev_clk: Logic::Zero,
         }
     }
 
@@ -252,10 +298,13 @@ impl Primitive {
                 current_val: initial_val,
                 enabled: true,
             },
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
         }
     }
 
     pub fn evaluate_inputs(&mut self, input_states: &[Logic], out: &mut Vec<ScheduleRequest>) {
+        let mut memory_output = None;
         match &mut self.kind {
             PrimitiveKind::Not => {
                 self.push_primary_output(input_states[0].not(), out);
@@ -312,7 +361,65 @@ impl Primitive {
                     self.push_primary_output(sampled, out);
                 }
             }
+            PrimitiveKind::Memory {
+                address_width,
+                word_width,
+            } => {
+                let address_width = *address_width as usize;
+                let word_width = *word_width as usize;
+                let address = input_states[..address_width].iter().enumerate().try_fold(
+                    0usize,
+                    |value, (bit, state)| match state {
+                        Logic::Zero => Some(value),
+                        Logic::One => Some(value | (1usize << bit)),
+                        Logic::X | Logic::Z => None,
+                    },
+                );
+                let data_start = address_width;
+                let write_enable = input_states[data_start + word_width];
+                let clock = input_states[data_start + word_width + 1];
+                let rising_edge = self.memory_prev_clk == Logic::Zero && clock == Logic::One;
+                self.memory_prev_clk = clock;
+
+                if rising_edge && write_enable == Logic::One {
+                    if let Some(address) = address {
+                        let data = input_states[data_start..data_start + word_width]
+                            .iter()
+                            .enumerate()
+                            .try_fold(0u64, |value, (bit, state)| match state {
+                                Logic::Zero => Some(value),
+                                Logic::One => Some(value | (1u64 << bit)),
+                                Logic::X | Logic::Z => None,
+                            });
+                        if let Some(data) = data {
+                            self.memory_words[address] = data;
+                        }
+                    }
+                }
+
+                memory_output = Some(match address {
+                    Some(address) => (0..word_width)
+                        .map(|bit| {
+                            if self.memory_words[address] & (1u64 << bit) == 0 {
+                                Logic::Zero
+                            } else {
+                                Logic::One
+                            }
+                        })
+                        .collect(),
+                    None => vec![Logic::X; word_width],
+                });
+            }
             PrimitiveKind::Clock { .. } => {}
+        }
+        if let Some(values) = memory_output {
+            for (&net_id, val) in self.outputs.iter().zip(values) {
+                out.push(ScheduleRequest {
+                    delay: self.delay,
+                    net_id,
+                    val,
+                });
+            }
         }
     }
 
@@ -464,12 +571,12 @@ impl CircuitSim {
         let clocks: Vec<(u32, u64, Logic, Option<u32>)> = self
             .primitives
             .iter()
-            .filter_map(|p| match p.kind {
+            .filter_map(|p| match &p.kind {
                 PrimitiveKind::Clock {
                     half_period,
                     current_val,
                     enabled: true,
-                } => Some((p.id, half_period, current_val, p.outputs.first().copied())),
+                } => Some((p.id, *half_period, *current_val, p.outputs.first().copied())),
                 _ => None,
             })
             .collect();
@@ -484,12 +591,12 @@ impl CircuitSim {
         let dff_outputs: Vec<(u32, u32, Logic)> = self
             .primitives
             .iter()
-            .filter_map(|p| match p.kind {
+            .filter_map(|p| match &p.kind {
                 PrimitiveKind::Dff { q_state, .. } => p
                     .outputs
                     .first()
                     .copied()
-                    .map(|net_id| (p.id, net_id, q_state)),
+                    .map(|net_id| (p.id, net_id, *q_state)),
                 _ => None,
             })
             .collect();
@@ -852,7 +959,7 @@ impl CircuitBuilder {
         inputs: &[NetId],
         output: NetId,
     ) -> Result<u32, BuildError> {
-        let expected_inputs = match kind {
+        let expected_inputs = match &kind {
             PrimitiveKind::Not => 1,
             PrimitiveKind::And
             | PrimitiveKind::Or
@@ -861,7 +968,9 @@ impl CircuitBuilder {
             | PrimitiveKind::Nor
             | PrimitiveKind::Xnor
             | PrimitiveKind::TriBuf => 2,
-            PrimitiveKind::Dff { .. } | PrimitiveKind::Clock { .. } => {
+            PrimitiveKind::Dff { .. }
+            | PrimitiveKind::Memory { .. }
+            | PrimitiveKind::Clock { .. } => {
                 return Err(BuildError::InvalidGateKind);
             }
         };
@@ -1270,6 +1379,39 @@ mod tests {
         assert_eq!(sim.now, 10);
         assert_eq!(sim.nets[2].state, Logic::One);
     }
+
+    #[test]
+    fn memory_reads_initialized_words_and_writes_on_rising_edge() {
+        // Address, two data inputs, write enable, clock, and two data outputs.
+        let memory = Primitive::new_memory(0, 1, 2, 0, &[0], &[1, 2], 3, 4, &[5, 6], &[1, 2]);
+        let mut sim = CircuitSim::new(7, vec![memory]);
+        for (driver, net, value) in [
+            (10, 0, Logic::Zero),
+            (11, 1, Logic::Zero),
+            (12, 2, Logic::One),
+            (13, 3, Logic::Zero),
+            (14, 4, Logic::Zero),
+        ] {
+            sim.schedule_drive(0, driver, net, value);
+        }
+        sim.run_until(0, 100);
+        assert_eq!(sim.nets[5].state, Logic::One);
+        assert_eq!(sim.nets[6].state, Logic::Zero);
+
+        sim.schedule_drive(1, 13, 3, Logic::One);
+        sim.schedule_drive(2, 14, 4, Logic::One);
+        sim.run_until(2, 100);
+        assert_eq!(sim.nets[5].state, Logic::Zero);
+        assert_eq!(sim.nets[6].state, Logic::One);
+
+        sim.schedule_drive(3, 13, 3, Logic::Zero);
+        sim.schedule_drive(4, 14, 4, Logic::Zero);
+        sim.schedule_drive(4, 11, 1, Logic::One);
+        sim.run_until(4, 100);
+        assert_eq!(sim.nets[5].state, Logic::Zero);
+        assert_eq!(sim.nets[6].state, Logic::One);
+    }
+
     #[test]
     fn toggle_dff_flips_on_each_rising_edge() {
         // Nets: 0 = CLK, 1 = Q, 2 = D (not_q)

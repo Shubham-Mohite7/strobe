@@ -105,6 +105,29 @@
       }
       select:hover { border-color: var(--gold-dim); }
       select option { background: #0a0a0a; color: var(--text); }
+      #memory-dialog {
+        width: min(560px, calc(100vw - 32px));
+        color: var(--text);
+        background: #0a0a0a;
+        border: 1px solid var(--gold-dim);
+        border-radius: 4px;
+        padding: 18px;
+      }
+      #memory-dialog::backdrop { background: rgba(0, 0, 0, 0.72); }
+      #memory-dialog form { display: grid; gap: 12px; }
+      #memory-dialog .memory-dimensions { display: flex; gap: 16px; }
+      #memory-dialog label { display: grid; gap: 5px; font-size: 12px; color: var(--text-dim); }
+      #memory-dialog input, #memory-dialog textarea {
+        width: 100%;
+        color: var(--text);
+        background: #111;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        padding: 8px;
+        font: 13px monospace;
+      }
+      #memory-dialog textarea { resize: vertical; }
+      #memory-dialog .memory-actions { display: flex; justify-content: flex-end; gap: 8px; }
       #hud {
         flex: 1 1 220px;
         min-width: 180px;
@@ -138,6 +161,8 @@
         <button id="btn-mux" title="Add a 2:1 multiplexer module">2:1 MUX</button>
         <button id="btn-clock" title="Add a clock">Clock</button>
         <button id="btn-dff" title="Add a D flip-flop">DFF</button>
+        <button id="btn-memory" title="Add configurable RAM">RAM</button>
+        <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" disabled>Edit RAM</button>
       </div>
       <div class="control-group" aria-label="Reusable modules">
         <button id="btn-new-module" title="Create a reusable module">New module</button>
@@ -177,6 +202,25 @@
       </div>
       <span id="hud"></span>
     </div>
+    <dialog id="memory-dialog" aria-labelledby="memory-dialog-title">
+      <form id="memory-form">
+        <strong id="memory-dialog-title">Configure RAM</strong>
+        <div class="memory-dimensions">
+          <label>Address bits (1-12)
+            <input id="memory-address-width" type="number" min="1" max="12" value="4" required />
+          </label>
+          <label>Word width (1-16)
+            <input id="memory-word-width" type="number" min="1" max="16" value="8" required />
+          </label>
+        </div>
+        <label for="memory-image">Initial hex words, address 0 first; separate words with whitespace or commas</label>
+        <textarea id="memory-image" rows="12" spellcheck="false" placeholder="A5&#10;00&#10;FF"></textarea>
+        <div class="memory-actions">
+          <button id="memory-cancel" type="button">Cancel</button>
+          <button id="memory-save" type="button">Create RAM</button>
+        </div>
+      </form>
+    </dialog>
     <canvas id="sim-canvas"></canvas>
     <script type="module" src="./main.js"></script>
   </body>

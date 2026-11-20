@@ -76,6 +76,60 @@ impl WasmCircuitSim {
         self.rebuild_subscribers();
     }
 
+    pub fn add_memory(
+        &mut self,
+        id: u32,
+        address_width: u8,
+        word_width: u8,
+        delay: u64,
+        address_nets: &[u32],
+        data_in_nets: &[u32],
+        write_enable_net: u32,
+        clock_net: u32,
+        data_out_nets: &[u32],
+        initial_words: &[u64],
+    ) -> Result<(), JsValue> {
+        if !(1..=12).contains(&address_width)
+            || !(1..=16).contains(&word_width)
+            || address_nets.len() != address_width as usize
+            || data_in_nets.len() != word_width as usize
+            || data_out_nets.len() != word_width as usize
+        {
+            return Err(JsValue::from_str("Invalid RAM dimensions or pin counts"));
+        }
+        let depth = 1usize << address_width;
+        if initial_words.len() > depth {
+            return Err(JsValue::from_str("RAM initializer exceeds its depth"));
+        }
+        let all_nets = address_nets
+            .iter()
+            .chain(data_in_nets)
+            .chain(data_out_nets)
+            .copied()
+            .chain([write_enable_net, clock_net]);
+        if all_nets
+            .into_iter()
+            .any(|net| net as usize >= self.sim.nets.len())
+        {
+            return Err(JsValue::from_str("RAM pin references an invalid net"));
+        }
+
+        self.sim.primitives.push(Primitive::new_memory(
+            id,
+            address_width,
+            word_width,
+            delay,
+            address_nets,
+            data_in_nets,
+            write_enable_net,
+            clock_net,
+            data_out_nets,
+            initial_words,
+        ));
+        self.rebuild_subscribers();
+        Ok(())
+    }
+
     pub fn start_clocks(&mut self) {
         self.sim.start_clocks();
         self.sync_state_view();
