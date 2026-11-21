@@ -31,6 +31,34 @@ const STATE_COLORS = {
   [STATE_Z]: "#eab308",
 };
 
+const SEVEN_SEGMENT_DIGITS = [
+  "abcdef",
+  "bc",
+  "abdeg",
+  "abcdg",
+  "bcfg",
+  "acdfg",
+  "acdefg",
+  "abc",
+  "abcdefg",
+  "abcdfg",
+  "abcefg",
+  "cdefg",
+  "adef",
+  "bcdeg",
+  "adefg",
+  "aefg",
+];
+const SEVEN_SEGMENT_LINES = {
+  a: [75, 28, 105, 28],
+  b: [108, 32, 108, 62],
+  c: [108, 72, 108, 102],
+  d: [105, 106, 75, 106],
+  e: [72, 102, 72, 72],
+  f: [72, 62, 72, 32],
+  g: [75, 67, 105, 67],
+};
+
 function snap(v) {
   return Math.round(v / GRID) * GRID;
 }
@@ -361,6 +389,19 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       w: 80,
       h: 40,
       pins: [pin("in", "in", 0, 20, "OUT")],
+    };
+  }
+  if (type === "sevenSegment") {
+    return {
+      id,
+      type,
+      x,
+      y,
+      w: 140,
+      h: 140,
+      pins: Array.from({ length: 4 }, (_, bit) =>
+        pin(`bit${bit}`, "in", 0, 30 + bit * 25, `D${bit}`)
+      ),
     };
   }
   throw new Error(`Unsupported node type '${type}'`);
@@ -839,6 +880,8 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "output") {
         net(0);
+      } else if (node.type === "sevenSegment") {
+        node.pins.forEach((_, index) => net(index));
       } else {
         throw new Error(`Cannot elaborate node type '${node.type}'`);
       }
@@ -1219,6 +1262,14 @@ function createJkffNode(x, y, risingEdge = true, delay = 1n) {
 function createOutputNode(x, y) {
   const id = nextNodeId++;
   const node = makeNode("output", id, snap(x), snap(y), {}, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
+}
+
+function createSevenSegmentNode(x, y) {
+  const id = nextNodeId++;
+  const node = makeNode("sevenSegment", id, snap(x), snap(y), {}, allocNet);
   nodes.push(node);
   rebuildWasmAndDriveSwitches();
   return node;
@@ -2741,6 +2792,8 @@ document.getElementById("btn-not").onclick = () => createGateNode("not", 260, 29
 document.getElementById("btn-xor").onclick = () => createGateNode("xor", 260, 360);
 document.getElementById("btn-add-input").onclick = addGateInput;
 document.getElementById("btn-output").onclick = () => createOutputNode(560, 200);
+document.getElementById("btn-seven-segment").onclick = () =>
+  createSevenSegmentNode(560, 260);
 function addLibraryCircuit(type, x, y) {
   try {
     createModuleNode(type, x, y);
@@ -3059,7 +3112,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 9,
+    version: 10,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -3126,6 +3179,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "jkff",
         "memory",
         "output",
+        "sevenSegment",
       ].includes(saved.type)
     ) {
       throw new Error(`Unsupported node type '${saved.type}'`);
@@ -3401,7 +3455,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -3761,6 +3815,37 @@ function drawGateSymbol(node) {
   ctx.stroke();
 }
 
+function drawSevenSegment(node, states) {
+  const inputStates = node.pins.map((pin) => states[pin.netId] ?? STATE_Z);
+  const isUnknown = inputStates.includes(STATE_X);
+  const isFloating = inputStates.includes(STATE_Z);
+  let value = 0;
+  inputStates.forEach((state, bit) => {
+    if (state === STATE_ONE) value |= 1 << bit;
+  });
+  const activeSegments = isUnknown
+    ? "g"
+    : isFloating
+      ? ""
+      : SEVEN_SEGMENT_DIGITS[value];
+
+  ctx.save();
+  ctx.lineWidth = 7;
+  ctx.lineCap = "round";
+  for (const [segment, [x1, y1, x2, y2]] of Object.entries(SEVEN_SEGMENT_LINES)) {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = activeSegments.includes(segment)
+      ? isUnknown
+        ? "#ef4444"
+        : "#f0cf65"
+      : "#493f25";
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function getConnectionDiagnostics() {
   const driversByNet = new Map();
   for (const node of nodes) {
@@ -3985,6 +4070,8 @@ function render(nowMs = performance.now()) {
       ctx.fill();
       ctx.strokeStyle = "#cbd5e1";
       ctx.stroke();
+    } else if (node.type === "sevenSegment") {
+      drawSevenSegment(node, states);
     }
     ctx.restore();
 
