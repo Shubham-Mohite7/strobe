@@ -93,6 +93,11 @@
         border-color: var(--danger);
         background: rgba(180, 68, 58, 0.08);
       }
+      button[aria-pressed="true"] {
+        color: var(--gold-bright);
+        border-color: var(--gold-dim);
+        background: rgba(212, 175, 55, 0.1);
+      }
       select {
         background: transparent;
         color: var(--text);
@@ -137,12 +142,55 @@
         text-align: right;
         font-variant-numeric: tabular-nums;
       }
+      #diagnostics {
+        position: fixed;
+        left: 16px;
+        bottom: 16px;
+        z-index: 10;
+        width: min(360px, calc(100vw - 32px));
+        max-height: min(40vh, 320px);
+        overflow: auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 10px 12px;
+        backdrop-filter: blur(12px);
+        font-size: 12px;
+      }
+      #diagnostics-summary {
+        color: var(--text-dim);
+        font-weight: 600;
+      }
+      #diagnostics.has-errors {
+        border-color: var(--danger);
+      }
+      #diagnostics.has-errors #diagnostics-summary {
+        color: #f08a80;
+      }
+      #diagnostics-list {
+        display: grid;
+        gap: 2px;
+        margin: 6px 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      #diagnostics-list button {
+        width: 100%;
+        padding: 5px 0;
+        color: var(--text);
+        text-align: left;
+        letter-spacing: 0;
+      }
+      #diagnostics-list button:hover {
+        color: #f08a80;
+      }
       canvas { display: block; width: 100vw; height: 100vh; }
       @media (max-width: 600px) {
         #toolbar { top: 8px; left: 8px; right: 8px; padding: 8px; gap: 4px 10px; }
         .control-group { padding-right: 10px; }
         button { padding: 6px 8px; }
         #hud { flex-basis: 100%; text-align: left; }
+        #diagnostics { left: 8px; bottom: 8px; width: min(360px, calc(100vw - 16px)); }
       }
     </style>
   </head>
@@ -151,6 +199,7 @@
       <div class="control-group" aria-label="Add components">
         <span class="group-label">Add</span>
         <button id="btn-switch" title="Add a switch">Switch</button>
+        <button id="btn-power" title="Add an always-on power source">Power</button>
         <button id="btn-and" title="Add an AND gate">AND</button>
         <button id="btn-or" title="Add an OR gate">OR</button>
         <button id="btn-not" title="Add a NOT gate">NOT</button>
@@ -161,6 +210,7 @@
         <button id="btn-mux" title="Add a 2:1 multiplexer module">2:1 MUX</button>
         <button id="btn-clock" title="Add a clock">Clock</button>
         <button id="btn-dff" title="Add a D flip-flop">DFF</button>
+        <button id="btn-jkff" title="Add a rising-edge JK flip-flop">JK FF</button>
         <button id="btn-memory" title="Add configurable RAM">RAM</button>
         <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" disabled>Edit RAM</button>
       </div>
@@ -171,6 +221,7 @@
         </select>
         <button id="btn-edit-module" title="Edit the selected module" disabled>Edit</button>
         <button id="btn-add-module" title="Add the selected module to the schematic" disabled>Add module</button>
+        <button id="btn-remove-module" title="Remove the selected module" disabled>Remove module</button>
         <button id="btn-finish-module" title="Finish editing this module" hidden>Done</button>
         <button id="btn-port-input" title="Add an input port" hidden>Input</button>
         <button id="btn-port-output" title="Add an output port" hidden>Output</button>
@@ -189,6 +240,9 @@
         </select>
       </div>
       <div class="control-group" aria-label="Edit schematic">
+        <button id="btn-wire" title="Toggle grid-snapped wire drawing mode" aria-pressed="false">Wire tool</button>
+        <button id="btn-parallel" title="Draw a branch between existing wires" aria-pressed="false">Parallel</button>
+        <button id="btn-wire-45" title="Draw wires with 45° and 90° segments; click bends, click a pin to connect, Enter or double-click to finish" aria-pressed="false">45° routing</button>
         <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" disabled>Rotate ↶</button>
         <button id="btn-rotate-cw" title="Rotate the selected component clockwise" disabled>Rotate ↷</button>
         <button id="btn-bundle" title="Group two or more selected wires as a visual bus" disabled>Bundle wires</button>
@@ -202,6 +256,10 @@
       </div>
       <span id="hud"></span>
     </div>
+    <section id="diagnostics" aria-label="Connection diagnostics" aria-live="polite">
+      <div id="diagnostics-summary">No connection errors</div>
+      <ul id="diagnostics-list"></ul>
+    </section>
     <dialog id="memory-dialog" aria-labelledby="memory-dialog-title">
       <form id="memory-form">
         <strong id="memory-dialog-title">Configure RAM</strong>

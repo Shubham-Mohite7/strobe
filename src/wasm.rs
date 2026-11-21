@@ -76,6 +76,27 @@ impl WasmCircuitSim {
         self.rebuild_subscribers();
     }
 
+    pub fn add_jkff(
+        &mut self,
+        id: u32,
+        rising_edge: bool,
+        delay: u64,
+        j_net: u32,
+        k_net: u32,
+        clk_net: u32,
+        q_net: u32,
+        q_bar_net: u32,
+    ) {
+        let edge = if rising_edge {
+            ClockEdge::Rising
+        } else {
+            ClockEdge::Falling
+        };
+        let jkff = Primitive::new_jkff(id, edge, delay, j_net, k_net, clk_net, q_net, q_bar_net);
+        self.sim.primitives.push(jkff);
+        self.rebuild_subscribers();
+    }
+
     pub fn add_memory(
         &mut self,
         id: u32,

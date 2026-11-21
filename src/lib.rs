@@ -180,6 +180,12 @@ pub enum PrimitiveKind {
         q_state: Logic,
         prev_clk: Logic,
     },
+    /// Edge-triggered JK flip-flop with Q and complementary Q outputs.
+    Jkff {
+        edge: ClockEdge,
+        q_state: Logic,
+        prev_clk: Logic,
+    },
     /// Word-addressed RAM with combinational reads and rising-edge writes.
     Memory {
         address_width: u8,
@@ -243,6 +249,31 @@ impl Primitive {
             inputs,
             outputs: vec![q_net],
             kind: PrimitiveKind::Dff {
+                edge,
+                q_state: Logic::Zero,
+                prev_clk: Logic::Zero,
+            },
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
+        }
+    }
+
+    pub fn new_jkff(
+        id: u32,
+        edge: ClockEdge,
+        delay: u64,
+        j_net: u32,
+        k_net: u32,
+        clk_net: u32,
+        q_net: u32,
+        q_bar_net: u32,
+    ) -> Self {
+        Self {
+            id,
+            delay,
+            inputs: vec![j_net, k_net, clk_net],
+            outputs: vec![q_net, q_bar_net],
+            kind: PrimitiveKind::Jkff {
                 edge,
                 q_state: Logic::Zero,
                 prev_clk: Logic::Zero,
@@ -361,6 +392,26 @@ impl Primitive {
                     self.push_primary_output(sampled, out);
                 }
             }
+            PrimitiveKind::Jkff {
+                edge,
+                q_state,
+                prev_clk,
+            } => {
+                let j = input_states[0];
+                let k = input_states[1];
+                let clk = input_states[2];
+                let triggered = match edge {
+                    ClockEdge::Rising => *prev_clk == Logic::Zero && clk == Logic::One,
+                    ClockEdge::Falling => *prev_clk == Logic::One && clk == Logic::Zero,
+                };
+                *prev_clk = clk;
+
+                if triggered {
+                    let sampled = j.and(q_state.not()).or(k.not().and(*q_state));
+                    *q_state = sampled;
+                    self.push_jk_outputs(sampled, out);
+                }
+            }
             PrimitiveKind::Memory {
                 address_width,
                 word_width,
@@ -429,6 +480,17 @@ impl Primitive {
             out.push(ScheduleRequest {
                 delay: self.delay,
                 net_id: out_net,
+                val,
+            });
+        }
+    }
+
+    #[inline]
+    fn push_jk_outputs(&self, q: Logic, out: &mut Vec<ScheduleRequest>) {
+        for (&net_id, val) in self.outputs.iter().zip([q, q.not()]) {
+            out.push(ScheduleRequest {
+                delay: self.delay,
+                net_id,
                 val,
             });
         }
@@ -603,6 +665,22 @@ impl CircuitSim {
 
         for (dff_id, q_net, q_state) in dff_outputs {
             self.schedule_drive(0, dff_id, q_net, q_state);
+        }
+
+        let jkff_outputs: Vec<(u32, u32, u32, Logic)> = self
+            .primitives
+            .iter()
+            .filter_map(|p| match &p.kind {
+                PrimitiveKind::Jkff { q_state, .. } if p.outputs.len() >= 2 => {
+                    Some((p.id, p.outputs[0], p.outputs[1], *q_state))
+                }
+                _ => None,
+            })
+            .collect();
+
+        for (jkff_id, q_net, q_bar_net, q_state) in jkff_outputs {
+            self.schedule_drive(0, jkff_id, q_net, q_state);
+            self.schedule_drive(0, jkff_id, q_bar_net, q_state.not());
         }
     }
 
@@ -969,6 +1047,7 @@ impl CircuitBuilder {
             | PrimitiveKind::Xnor
             | PrimitiveKind::TriBuf => 2,
             PrimitiveKind::Dff { .. }
+            | PrimitiveKind::Jkff { .. }
             | PrimitiveKind::Memory { .. }
             | PrimitiveKind::Clock { .. } => {
                 return Err(BuildError::InvalidGateKind);
@@ -1018,6 +1097,24 @@ impl CircuitBuilder {
             clk.0,
             rst.map(|net| net.0),
             q.0,
+        ));
+        Ok(id)
+    }
+
+    pub fn add_jkff(
+        &mut self,
+        edge: ClockEdge,
+        delay: u64,
+        j: NetId,
+        k: NetId,
+        clk: NetId,
+        q: NetId,
+        q_bar: NetId,
+    ) -> Result<u32, BuildError> {
+        self.validate_nets([j, k, clk, q, q_bar])?;
+        let id = self.next_primitive_id()?;
+        self.primitives.push(Primitive::new_jkff(
+            id, edge, delay, j.0, k.0, clk.0, q.0, q_bar.0,
         ));
         Ok(id)
     }
@@ -1378,6 +1475,72 @@ mod tests {
         sim.run_until(10, 100);
         assert_eq!(sim.now, 10);
         assert_eq!(sim.nets[2].state, Logic::One);
+    }
+
+    #[test]
+    fn jk_flip_flop_toggles_once_per_rising_edge_and_drives_q_bar() {
+        // Nets: 0 = CLK, 1 = J, 2 = K, 3 = Q, 4 = Q-bar
+        let jkff = Primitive::new_jkff(0, ClockEdge::Rising, 1, 1, 2, 0, 3, 4);
+        let mut sim = CircuitSim::new(5, vec![jkff]);
+        sim.start_clocks();
+        sim.schedule_drive(0, 10, 0, Logic::Zero);
+        sim.schedule_drive(0, 11, 1, Logic::One);
+        sim.schedule_drive(0, 12, 2, Logic::One);
+        sim.run_until(0, 100);
+        assert_eq!(sim.nets[3].state, Logic::Zero);
+        assert_eq!(sim.nets[4].state, Logic::One);
+
+        sim.schedule_drive(1, 10, 0, Logic::One);
+        sim.run_until(2, 100);
+        assert_eq!(sim.nets[3].state, Logic::One);
+        assert_eq!(sim.nets[4].state, Logic::Zero);
+
+        sim.run_until(10, 100);
+        assert_eq!(sim.nets[3].state, Logic::One);
+        assert_eq!(sim.nets[4].state, Logic::Zero);
+
+        sim.schedule_drive(1, 10, 0, Logic::Zero);
+        sim.run_until(11, 100);
+        sim.schedule_drive(1, 10, 0, Logic::One);
+        sim.run_until(13, 100);
+        assert_eq!(sim.nets[3].state, Logic::Zero);
+        assert_eq!(sim.nets[4].state, Logic::One);
+    }
+
+    #[test]
+    fn jk_flip_flops_make_a_synchronous_down_counter() {
+        // Nets: Q0-Q3 = 0-3, Q-bar0-Q-bar3 = 4-7, CLK = 8, ENABLE = 9.
+        // The higher bits toggle when all lower bits are zero.
+        let primitives = vec![
+            Primitive::new_jkff(0, ClockEdge::Rising, 1, 9, 9, 8, 0, 4),
+            Primitive::new_jkff(1, ClockEdge::Rising, 1, 10, 10, 8, 1, 5),
+            Primitive::new_jkff(2, ClockEdge::Rising, 1, 11, 11, 8, 2, 6),
+            Primitive::new_jkff(3, ClockEdge::Rising, 1, 12, 12, 8, 3, 7),
+            Primitive::new_gate(4, PrimitiveKind::And, 1, vec![9, 4], vec![10]),
+            Primitive::new_gate(5, PrimitiveKind::And, 1, vec![10, 5], vec![11]),
+            Primitive::new_gate(6, PrimitiveKind::And, 1, vec![11, 6], vec![12]),
+        ];
+        let mut sim = CircuitSim::new(13, primitives);
+        sim.start_clocks();
+        sim.schedule_drive(0, 20, 8, Logic::Zero);
+        sim.schedule_drive(0, 21, 9, Logic::One);
+        sim.run_until(0, 100);
+
+        let mut observed = Vec::new();
+        for expected_count in [15, 14, 13, 12, 11] {
+            sim.schedule_drive(5, 20, 8, Logic::One);
+            sim.run_until(sim.now + 6, 100);
+            let count = (0..4).fold(0u8, |value, bit| {
+                value | ((sim.nets[bit].state as u8) << bit)
+            });
+            observed.push(count);
+
+            assert_eq!(count, expected_count);
+            sim.schedule_drive(1, 20, 8, Logic::Zero);
+            sim.run_until(sim.now + 1, 100);
+        }
+
+        assert_eq!(observed, [15, 14, 13, 12, 11]);
     }
 
     #[test]

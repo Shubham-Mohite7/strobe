@@ -4,6 +4,9 @@ const wasm = await init();
 const canvas = document.getElementById("sim-canvas");
 const ctx = canvas.getContext("2d");
 const hud = document.getElementById("hud");
+const diagnosticsPanel = document.getElementById("diagnostics");
+const diagnosticsSummary = document.getElementById("diagnostics-summary");
+const diagnosticsList = document.getElementById("diagnostics-list");
 
 const GRID = 20;
 const MAX_NETS = 4096;
@@ -30,6 +33,34 @@ const STATE_COLORS = {
 
 function snap(v) {
   return Math.round(v / GRID) * GRID;
+}
+
+function gridHeightForPinCount(pinCount, minimumHeight = 80) {
+  const requiredHeight = Math.max(minimumHeight, (pinCount + 1) * GRID);
+  return Math.ceil(requiredHeight / (2 * GRID)) * 2 * GRID;
+}
+
+function gridPinOffsets(pinCount, height) {
+  if (pinCount <= 0) return [];
+  if (pinCount === 1) return [height / 2];
+  const availableSlots = height / GRID - 1;
+  return Array.from(
+    { length: pinCount },
+    (_, index) =>
+      GRID *
+      (1 +
+        Math.round((index * (availableSlots - 1)) / (pinCount - 1)))
+  );
+}
+
+function getWireEndpointPosition(wire, side) {
+  if (!wire) return null;
+  const pin = wire[`${side}Pin`];
+  if (pin) {
+    const owner = findPinOwner(pin);
+    return owner ? getPinWorldPos(owner.node, owner.pin) : null;
+  }
+  return wire[`${side}Point`] ?? null;
 }
 
 function resizeCanvas() {
@@ -98,22 +129,23 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
     ...(portName ? { portName } : {}),
   });
 
-  if (type === "switch") {
+  if (type === "switch" || type === "power") {
     return {
       id,
       type,
       x,
       y,
-      w: 60,
+      w: 80,
       h: 40,
-      value: properties.value,
+      ...(type === "switch" ? { value: properties.value } : {}),
       driverId: SWITCH_DRIVER_BASE + id,
-      pins: [pin("out", "out", 60, 20)],
+      pins: [pin("out", "out", 80, 20)],
     };
   }
   if (type === "and" || type === "or" || type === "xor") {
     const inputCount = properties.inputCount ?? 2;
-    const height = Math.max(48, inputCount * 20 + 8);
+    const height = gridHeightForPinCount(inputCount);
+    const inputOffsets = gridPinOffsets(inputCount, height);
     return {
       id,
       type,
@@ -122,13 +154,8 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       w: 80,
       h: height,
       pins: [
-        ...Array.from({ length: inputCount }, (_, index) =>
-          pin(
-            `in${index}`,
-            "in",
-            0,
-            8 + ((index + 0.5) * (height - 16)) / inputCount
-          )
+        ...inputOffsets.map((offset, index) =>
+          pin(`in${index}`, "in", 0, offset)
         ),
         pin("out0", "out", 80, height / 2),
       ],
@@ -141,8 +168,8 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       x,
       y,
       w: 80,
-      h: 48,
-      pins: [pin("in0", "in", 0, 20), pin("out0", "out", 80, 20)],
+      h: 80,
+      pins: [pin("in0", "in", 0, 40), pin("out0", "out", 80, 40)],
     };
   }
   if (type === "halfAdder") {
@@ -151,13 +178,13 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       type,
       x,
       y,
-      w: 100,
-      h: 64,
+      w: 120,
+      h: 80,
       pins: [
-        pin("a", "in", 0, 16, "A"),
-        pin("b", "in", 0, 48, "B"),
-        pin("sum", "out", 100, 16, "SUM"),
-        pin("carry", "out", 100, 48, "CARRY"),
+        pin("a", "in", 0, 20, "A"),
+        pin("b", "in", 0, 60, "B"),
+        pin("sum", "out", 120, 20, "SUM"),
+        pin("carry", "out", 120, 60, "CARRY"),
       ],
     };
   }
@@ -167,13 +194,13 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       type,
       x,
       y,
-      w: 100,
-      h: 72,
+      w: 120,
+      h: 80,
       pins: [
-        pin("a", "in", 0, 14, "A"),
-        pin("b", "in", 0, 36, "B"),
-        pin("select", "in", 0, 58, "S"),
-        pin("out", "out", 100, 36, "Y"),
+        pin("a", "in", 0, 20, "A"),
+        pin("b", "in", 0, 40, "B"),
+        pin("select", "in", 0, 60, "S"),
+        pin("out", "out", 120, 40, "Y"),
       ],
     };
   }
@@ -191,10 +218,10 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       direction: properties.direction,
       x,
       y,
-      w: 132,
-      h: 44,
+      w: 160,
+      h: 80,
       pins: [
-        pin("port", internalDirection, properties.direction === "input" ? 132 : 0, 22, properties.name),
+        pin("port", internalDirection, properties.direction === "input" ? 160 : 0, 40, properties.name),
       ],
     };
   }
@@ -203,19 +230,20 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
     const leftPorts = specs.filter((port) => port.direction !== "output");
     const rightPorts = specs.filter((port) => port.direction === "output");
     const pinCount = Math.max(leftPorts.length, rightPorts.length);
-    const h = Math.max(56, pinCount * 26 + 20);
+    const h = gridHeightForPinCount(pinCount);
     const pins = [];
     for (const [sidePorts, direction, ox] of [
       [leftPorts, "in", 0],
-      [rightPorts, "out", 140],
+      [rightPorts, "out", 160],
     ]) {
+      const offsets = gridPinOffsets(sidePorts.length, h);
       sidePorts.forEach((port, index) => {
         pins.push(
           pin(
             port.name,
             port.direction === "inout" ? "inout" : direction,
             ox,
-            18 + index * 26,
+            offsets[index],
             port.name,
             port.name
           )
@@ -228,7 +256,7 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       moduleName: properties.moduleName,
       x,
       y,
-      w: 140,
+      w: 160,
       h,
       pins,
     };
@@ -239,10 +267,10 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       type,
       x,
       y,
-      w: 84,
-      h: 48,
+      w: 80,
+      h: 40,
       halfPeriod: properties.halfPeriod,
-      pins: [pin("clk_out", "out", 84, 24)],
+      pins: [pin("clk_out", "out", 80, 20)],
     };
   }
   if (type === "dff") {
@@ -251,14 +279,33 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       type,
       x,
       y,
-      w: 84,
-      h: 64,
+      w: 80,
+      h: 80,
       risingEdge: properties.risingEdge,
       delay: properties.delay,
       pins: [
-        pin("d_in", "in", 0, 18, "D"),
-        pin("clk_in", "in", 0, 46, "CLK"),
-        pin("q_out", "out", 84, 32, "Q"),
+        pin("d_in", "in", 0, 20, "D"),
+        pin("clk_in", "in", 0, 60, "CLK"),
+        pin("q_out", "out", 80, 40, "Q"),
+      ],
+    };
+  }
+  if (type === "jkff") {
+    return {
+      id,
+      type,
+      x,
+      y,
+      w: 100,
+      h: 100,
+      risingEdge: properties.risingEdge,
+      delay: properties.delay,
+      pins: [
+        pin("j_in", "in", 0, 20, "J"),
+        pin("k_in", "in", 0, 40, "K"),
+        pin("clk_in", "in", 0, 80, "CLK"),
+        pin("q_out", "out", 100, 40, "Q"),
+        pin("q_bar_out", "out", 100, 70, "Q'"),
       ],
     };
   }
@@ -278,21 +325,26 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       pin("clock", "in", 0, 0, "CLK"),
     ];
     const dataOutPins = Array.from({ length: wordWidth }, (_, bit) =>
-      pin(`dataOut${bit}`, "out", 132, 0, `DO${bit}`)
+      pin(`dataOut${bit}`, "out", 160, 0, `DO${bit}`)
     );
-    const height = Math.max(120, (Math.max(leftPins.length, dataOutPins.length) + 1) * 20);
+    const height = gridHeightForPinCount(
+      Math.max(leftPins.length, dataOutPins.length),
+      160
+    );
+    const leftOffsets = gridPinOffsets(leftPins.length, height);
+    const rightOffsets = gridPinOffsets(dataOutPins.length, height);
     leftPins.forEach((memoryPin, index) => {
-      memoryPin.oy = ((index + 1) * height) / (leftPins.length + 1);
+      memoryPin.oy = leftOffsets[index];
     });
     dataOutPins.forEach((memoryPin, index) => {
-      memoryPin.oy = ((index + 1) * height) / (dataOutPins.length + 1);
+      memoryPin.oy = rightOffsets[index];
     });
     return {
       id,
       type,
       x,
       y,
-      w: 132,
+      w: 160,
       h: height,
       addressWidth,
       wordWidth,
@@ -306,9 +358,9 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       type,
       x,
       y,
-      w: 72,
-      h: 48,
-      pins: [pin("in", "in", 0, 24, "OUT")],
+      w: 80,
+      h: 40,
+      pins: [pin("in", "in", 0, 20, "OUT")],
     };
   }
   throw new Error(`Unsupported node type '${type}'`);
@@ -351,7 +403,9 @@ function setNodeRotation(node, rotation) {
 function rotateSelectedNode(degrees) {
   const node = nodes.find((candidate) => candidate.id === selectedNodeId);
   if (!node) return;
+  const previousPinPositions = getNodePinPositions(node);
   setNodeRotation(node, node.rotation + degrees);
+  updateWireRoutesForNodeChange(node, previousPinPositions);
   statusMessage = `Rotated ${node.type} ${node.rotation}°`;
 }
 
@@ -370,6 +424,14 @@ function createSwitchNode(x, y) {
   return node;
 }
 
+function createPowerNode(x, y) {
+  const id = nextNodeId++;
+  const node = makeNode("power", id, snap(x), snap(y), {}, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
+}
+
 function createGateNode(type, x, y) {
   const id = nextNodeId++;
   const node = makeNode(type, id, snap(x), snap(y), {}, allocNet);
@@ -382,21 +444,38 @@ function addGateInput() {
   const node = nodes.find((candidate) => candidate.id === selectedNodeId);
   if (!node || !["and", "or", "xor"].includes(node.type)) return;
 
+  const previousPinPositions = getNodePinPositions(node);
+  const centerX = node.x + node.w / 2;
+  const centerY = node.y + node.h / 2;
   const output = node.pins.pop();
   const inputCount = node.pins.length + 1;
-  node.h = Math.max(48, inputCount * 20 + 8);
+  node.baseH = gridHeightForPinCount(inputCount);
+  const inputOffsets = gridPinOffsets(inputCount, node.baseH);
   node.pins.forEach((pin, index) => {
-    pin.oy = 8 + ((index + 0.5) * (node.h - 16)) / inputCount;
+    pin.ox = 0;
+    pin.baseOx = 0;
+    pin.oy = inputOffsets[index];
+    pin.baseOy = inputOffsets[index];
   });
+  const newInputOffset = inputOffsets[inputCount - 1];
   node.pins.push({
     id: `${node.id}:in${inputCount - 1}`,
     dir: "in",
     netId: allocNet(),
     ox: 0,
-    oy: 8 + ((inputCount - 0.5) * (node.h - 16)) / inputCount,
+    oy: newInputOffset,
+    baseOx: 0,
+    baseOy: newInputOffset,
   });
-  output.oy = node.h / 2;
+  output.oy = node.baseH / 2;
+  output.baseOy = node.baseH / 2;
   node.pins.push(output);
+  const { w, h } = getNodeSize(node);
+  node.w = w;
+  node.h = h;
+  node.x = snap(centerX - w / 2);
+  node.y = snap(centerY - h / 2);
+  updateWireRoutesForNodeChange(node, previousPinPositions);
   rebuildWasmAndDriveSwitches();
   statusMessage = `${node.type.toUpperCase()} gate now has ${inputCount} inputs`;
 }
@@ -500,7 +579,7 @@ function saveMemoryDialog() {
         allocNet
       );
       nodes.push(node);
-      selectedNodeId = node.id;
+      selectNode(node.id);
       selectedWireIndices.clear();
       statusMessage = `Created ${2 ** addressWidth} x ${wordWidth} RAM`;
     }
@@ -543,8 +622,11 @@ function updateModuleControls() {
   document.getElementById("btn-edit-module").disabled =
     editing || !modules.has(select.value);
   document.getElementById("btn-add-module").disabled = !modules.has(select.value);
+  document.getElementById("btn-remove-module").disabled =
+    editing || !modules.has(select.value);
   document.getElementById("btn-new-module").hidden = editing;
   document.getElementById("btn-edit-module").hidden = editing;
+  document.getElementById("btn-remove-module").hidden = editing;
   document.getElementById("btn-finish-module").hidden = !editing;
   document.getElementById("btn-port-input").hidden = !editing;
   document.getElementById("btn-port-output").hidden = !editing;
@@ -560,10 +642,11 @@ function activateCircuit(circuit, moduleName = null) {
   editingModuleName = moduleName;
   Object.assign(camera, circuit.viewport ?? { x: 80, y: 80, zoom: 1 });
   selectedWireIndices.clear();
-  selectedNodeId = null;
+  clearNodeSelection();
   interaction.mode = "idle";
   interaction.dragNode = null;
   interaction.wireStart = null;
+  interaction.branchSource = null;
   recomputeNets();
   if (!editingModuleName) rebuildWasmAndDriveSwitches();
   updateModuleControls();
@@ -624,7 +707,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
   };
 
   const primitives = [];
-  const switchDrives = [];
+  const sourceDrives = [];
   let moduleExpansionCount = 0;
   let totalMemoryWords = 0;
   function addPrimitive(primitive) {
@@ -676,8 +759,13 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
       }
 
       const net = (index) => localNet(node.pins[index]);
-      if (node.type === "switch") {
-        switchDrives.push({ node, net: net(0), value: node.value, isRoot: graph === rootCircuit });
+      if (node.type === "switch" || node.type === "power") {
+        sourceDrives.push({
+          node,
+          net: net(0),
+          value: node.type === "power" ? STATE_ONE : node.value,
+          isRoot: graph === rootCircuit,
+        });
       } else if (node.type === "and" || node.type === "or" || node.type === "xor") {
         addPrimitive({
           kind: node.type === "and" ? 1 : node.type === "or" ? 2 : 3,
@@ -713,6 +801,14 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
           type: "dff",
           inputs: [net(0), net(1)],
           output: net(2),
+          risingEdge: node.risingEdge,
+          delay: node.delay,
+        });
+      } else if (node.type === "jkff") {
+        addPrimitive({
+          type: "jkff",
+          inputs: [net(0), net(1), net(2)],
+          outputs: [net(3), net(4)],
           risingEdge: node.risingEdge,
           delay: node.delay,
         });
@@ -760,10 +856,10 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
     throw new Error(`Flattened circuit needs ${denseNets.size} nets; the limit is ${MAX_NETS}`);
   }
   const netId = (key) => denseNets.get(findNet(key));
-  let switchDriverId = SWITCH_DRIVER_BASE;
-  for (const drive of switchDrives) {
+  let sourceDriverId = SWITCH_DRIVER_BASE;
+  for (const drive of sourceDrives) {
     drive.netId = netId(drive.net);
-    drive.driverId = switchDriverId++;
+    drive.driverId = sourceDriverId++;
     if (drive.isRoot) drive.node.driverId = drive.driverId;
   }
   for (const primitive of primitives) {
@@ -771,9 +867,16 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
     if (primitive.outputs) primitive.outputs = primitive.outputs.map(netId);
     if (primitive.net !== undefined) primitive.net = netId(primitive.net);
     if (primitive.output !== undefined) primitive.output = netId(primitive.output);
+    if (primitive.type === "memory") {
+      primitive.addressInputs = primitive.addressInputs.map(netId);
+      primitive.dataInputs = primitive.dataInputs.map(netId);
+      primitive.writeEnable = netId(primitive.writeEnable);
+      primitive.clock = netId(primitive.clock);
+      primitive.dataOutputs = primitive.dataOutputs.map(netId);
+    }
   }
 
-  return { netCount: denseNets.size, primitives, switchDrives };
+  return { netCount: denseNets.size, primitives, sourceDrives };
 }
 
 function addModulePort(direction) {
@@ -792,11 +895,11 @@ function addModulePort(direction) {
   const sameDirection = nodes.filter(
     (node) => node.type === "port" && node.direction === direction
   ).length;
-  const x = direction === "output" ? 640 : 100;
-  const y = 160 + sameDirection * 56;
+  const x = direction === "output" ? 640 : 120;
+  const y = 160 + sameDirection * 120;
   const id = nextNodeId++;
   nodes.push(
-    makeNode("port", id, x, y, { name, direction }, allocNet)
+    makeNode("port", id, snap(x), snap(y), { name, direction }, allocNet)
   );
   syncCircuit();
 }
@@ -832,10 +935,10 @@ function replaceModuleInstanceInterfaces(moduleName) {
         [...oldPins].map(([name, pin]) => [pin, newPins.get(name)])
       );
       circuit.wires = circuit.wires.filter((wire) => {
-        const fromMapped = pinReplacement.has(wire.fromPin);
-        const toMapped = pinReplacement.has(wire.toPin);
-        const from = pinReplacement.get(wire.fromPin);
-        const to = pinReplacement.get(wire.toPin);
+        const fromMapped = wire.fromPin && pinReplacement.has(wire.fromPin);
+        const toMapped = wire.toPin && pinReplacement.has(wire.toPin);
+        const from = wire.fromPin && pinReplacement.get(wire.fromPin);
+        const to = wire.toPin && pinReplacement.get(wire.toPin);
         if ((fromMapped && !from) || (toMapped && !to)) return false;
         if (fromMapped) wire.fromPin = from;
         if (toMapped) wire.toPin = to;
@@ -887,14 +990,47 @@ function createReusableModule() {
   updateModuleControls();
 }
 
+function removeSelectedModule() {
+  const select = document.getElementById("sel-module");
+  const name = select.value;
+  if (!modules.has(name) || editingModuleName) return;
+
+  const referencedBy = [];
+  if (rootCircuit.nodes.some(
+    (node) => node.type === "moduleInstance" && node.moduleName === name
+  )) {
+    referencedBy.push("top");
+  }
+  for (const [moduleName, module] of modules) {
+    if (
+      module.nodes.some(
+        (node) => node.type === "moduleInstance" && node.moduleName === name
+      )
+    ) {
+      referencedBy.push(moduleName);
+    }
+  }
+  if (referencedBy.length > 0) {
+    window.alert(
+      `Cannot remove module '${name}'; it is used by: ${referencedBy.join(", ")}. Remove those instances first.`
+    );
+    return;
+  }
+
+  if (!window.confirm(`Remove module '${name}'?`)) return;
+  modules.delete(name);
+  updateModuleControls();
+  statusMessage = `Module '${name}' removed`;
+}
+
 let sim = new WasmCircuitSim(MAX_NETS);
 
 function rebuildWasmAndDriveSwitches() {
   if (editingModuleName) return;
   const currentTime = sim.now();
   const flattened = flattenCircuitGraph(rootCircuit, modules);
-  if (flattened.switchDrives.length > MAX_U32 - SWITCH_DRIVER_BASE) {
-    throw new Error("Flattened circuit exceeds the switch driver ID limit");
+  if (flattened.sourceDrives.length > MAX_U32 - SWITCH_DRIVER_BASE) {
+    throw new Error("Flattened circuit exceeds the source driver ID limit");
   }
   sim = new WasmCircuitSim(MAX_NETS);
   let primitiveId = 0;
@@ -910,6 +1046,17 @@ function rebuildWasmAndDriveSwitches() {
         primitive.inputs[0],
         primitive.inputs[1],
         primitive.output
+      );
+    } else if (primitive.type === "jkff") {
+      sim.add_jkff(
+        primitiveId++,
+        primitive.risingEdge,
+        primitive.delay,
+        primitive.inputs[0],
+        primitive.inputs[1],
+        primitive.inputs[2],
+        primitive.outputs[0],
+        primitive.outputs[1]
       );
     } else if (primitive.type === "memory") {
       sim.add_memory(
@@ -935,7 +1082,7 @@ function rebuildWasmAndDriveSwitches() {
     }
   }
 
-  for (const drive of flattened.switchDrives) {
+  for (const drive of flattened.sourceDrives) {
     sim.drive_input(0n, drive.driverId, drive.netId, drive.value);
   }
 
@@ -961,6 +1108,31 @@ function getPinWorldPos(node, pin) {
     [ox, oy] = [pin.baseOy, node.baseW - pin.baseOx];
   }
   return { x: node.x + ox, y: node.y + oy };
+}
+
+function getNodePinPositions(node) {
+  return new Map(node.pins.map((pin) => [pin.id, getPinWorldPos(node, pin)]));
+}
+
+function updateWireRoutesForNodeChange(node, previousPinPositions) {
+  const currentPinPositions = getNodePinPositions(node);
+  const updateEndpoint = (wire, pin, pointIndex) => {
+    const previous = previousPinPositions.get(pin.id);
+    const current = currentPinPositions.get(pin.id);
+    const point = wire.routePoints?.[pointIndex];
+    if (!previous || !current || !point) return;
+    if (point.x === previous.x) point.x = current.x;
+    else if (point.y === previous.y) point.y = current.y;
+  };
+  for (const wire of wires) {
+    if (!wire.routePoints?.length) continue;
+    if (wire.fromPin && previousPinPositions.has(wire.fromPin.id)) {
+      updateEndpoint(wire, wire.fromPin, 0);
+    }
+    if (wire.toPin && previousPinPositions.has(wire.toPin.id)) {
+      updateEndpoint(wire, wire.toPin, wire.routePoints.length - 1);
+    }
+  }
 }
 
 function getOrientedPinOffset(node, pin) {
@@ -1029,6 +1201,21 @@ function createDffNode(x, y, risingEdge = true, delay = 1n) {
   return node;
 }
 
+function createJkffNode(x, y, risingEdge = true, delay = 1n) {
+  const id = nextNodeId++;
+  const node = makeNode(
+    "jkff",
+    id,
+    snap(x),
+    snap(y),
+    { risingEdge, delay },
+    allocNet
+  );
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
+}
+
 function createOutputNode(x, y) {
   const id = nextNodeId++;
   const node = makeNode("output", id, snap(x), snap(y), {}, allocNet);
@@ -1038,8 +1225,13 @@ function createOutputNode(x, y) {
 }
 
 const selectedWireIndices = new Set();
+const selectedNodeIds = new Set();
 let selectedNodeId = null;
-let copiedNode = null;
+let copiedSelection = null;
+let wireToolEnabled = false;
+let parallelToolEnabled = false;
+let wire45DegreeBendsEnabled = false;
+let wireDrawingDraft = null;
 
 function distToSegment(px, py, ax, ay, bx, by) {
   const vx = bx - ax;
@@ -1054,12 +1246,31 @@ function distToSegment(px, py, ax, ay, bx, by) {
 }
 
 function getWireSegments(w) {
-  const a = findPinOwner(w.fromPin);
-  const b = findPinOwner(w.toPin);
-  if (!a || !b) return null;
-  const p1 = getPinWorldPos(a.node, a.pin);
-  const p2 = getPinWorldPos(b.node, b.pin);
-  const midX = (p1.x + p2.x) * 0.5;
+  if (!w) return null;
+  const p1 = getWireEndpointPosition(w, "from");
+  const p2 = getWireEndpointPosition(w, "to");
+  if (!p1 || !p2) return null;
+  return getWireSegmentsBetween(w, p1, p2);
+}
+
+function getWireSegmentsBetween(w, p1, p2) {
+  if (w.routePoints) {
+    const points = normalizeWireRoutePoints(w, p1, p2);
+    return points.slice(1).map((point, index) => [
+      points[index].x,
+      points[index].y,
+      point.x,
+      point.y,
+    ]);
+  }
+  if (w.routeY !== undefined) {
+    return [
+      [p1.x, p1.y, p1.x, w.routeY],
+      [p1.x, w.routeY, p2.x, w.routeY],
+      [p2.x, w.routeY, p2.x, p2.y],
+    ];
+  }
+  const midX = w.routeX ?? snap((p1.x + p2.x) * 0.5);
   return [
     [p1.x, p1.y, midX, p1.y],
     [midX, p1.y, midX, p2.y],
@@ -1067,15 +1278,609 @@ function getWireSegments(w) {
   ];
 }
 
+function wireSegmentOrientation(start, end) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  if (dx === 0 && dy !== 0) return "vertical";
+  if (dy === 0 && dx !== 0) return "horizontal";
+  if (Math.abs(dx) === Math.abs(dy) && dx !== 0) {
+    return dx * dy > 0 ? "diagonal-down" : "diagonal-up";
+  }
+  return null;
+}
+
+function getSegmentOrientation(segment) {
+  if (!segment) return null;
+  const [x1, y1, x2, y2] = segment;
+  return wireSegmentOrientation({ x: x1, y: y1 }, { x: x2, y: y2 });
+}
+
+function snap45Point(start, target) {
+  const dx = target.x - start.x;
+  const dy = target.y - start.y;
+  if (dx === 0 && dy === 0) return { x: start.x, y: start.y };
+
+  const directions = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+  ];
+  const angle = Math.atan2(dy, dx);
+  const directionIndex =
+    ((Math.round(angle / (Math.PI / 4)) % directions.length) + directions.length) %
+    directions.length;
+  const [stepX, stepY] = directions[directionIndex];
+  const diagonal = stepX !== 0 && stepY !== 0;
+  const unitX = diagonal ? stepX / Math.SQRT2 : stepX;
+  const unitY = diagonal ? stepY / Math.SQRT2 : stepY;
+  const stepLength = GRID * (diagonal ? Math.SQRT2 : 1);
+  const stepCount = Math.max(
+    0,
+    Math.round((dx * unitX + dy * unitY) / stepLength)
+  );
+  return {
+    x: start.x + stepX * stepCount * GRID,
+    y: start.y + stepY * stepCount * GRID,
+  };
+}
+
+function route45ToEndpoint(start, end) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const diagonalSteps = Math.floor(
+    Math.min(Math.abs(dx), Math.abs(dy)) / GRID
+  );
+  const points = [];
+  if (diagonalSteps > 0) {
+    points.push({
+      x: start.x + Math.sign(dx) * diagonalSteps * GRID,
+      y: start.y + Math.sign(dy) * diagonalSteps * GRID,
+    });
+  }
+  if (
+    points.length === 0 ||
+    points[points.length - 1].x !== end.x ||
+    points[points.length - 1].y !== end.y
+  ) {
+    points.push({ x: end.x, y: end.y });
+  }
+  return points;
+}
+
+function normalizeWireRoutePoints(wire, start, end) {
+  const points = [start, ...wire.routePoints.map(({ x, y }) => ({ x, y })), end];
+  const normalized = [points[0]];
+  const append = (point) => {
+    const previous = normalized[normalized.length - 1];
+    if (previous.x === point.x && previous.y === point.y) return;
+    const beforePrevious = normalized[normalized.length - 2];
+    if (beforePrevious) {
+      const previousOrientation = wireSegmentOrientation(beforePrevious, previous);
+      const nextOrientation = wireSegmentOrientation(previous, point);
+      if (previousOrientation && previousOrientation === nextOrientation) {
+        normalized[normalized.length - 1] = point;
+        return;
+      }
+    }
+    normalized.push(point);
+  };
+
+  for (let index = 1; index < points.length; index++) {
+    const previous = normalized[normalized.length - 1];
+    const point = points[index];
+    if (!wireSegmentOrientation(previous, point)) {
+      const beforePrevious = normalized[normalized.length - 2];
+      const previousIsVertical =
+        beforePrevious &&
+        wireSegmentOrientation(beforePrevious, previous) === "vertical";
+      append(
+        previousIsVertical
+          ? { x: previous.x, y: point.y }
+          : { x: point.x, y: previous.y }
+      );
+    }
+    append(point);
+  }
+
+  const routePoints = normalized.slice(1, -1);
+  if (
+    routePoints.length !== wire.routePoints.length ||
+    routePoints.some(
+      (point, index) =>
+        point.x !== wire.routePoints[index].x || point.y !== wire.routePoints[index].y
+    )
+  ) {
+    wire.routePoints = routePoints;
+  }
+  return normalized;
+}
+
+function pointOnSegment(point, segment) {
+  const [x1, y1, x2, y2] = segment;
+  if (y1 === y2) {
+    return point.y === y1 && point.x >= Math.min(x1, x2) && point.x <= Math.max(x1, x2);
+  }
+  if (x1 === x2) {
+    return point.x === x1 && point.y >= Math.min(y1, y2) && point.y <= Math.max(y1, y2);
+  }
+  if (
+    Math.abs(x2 - x1) === Math.abs(y2 - y1) &&
+    point.x >= Math.min(x1, x2) &&
+    point.x <= Math.max(x1, x2) &&
+    point.y >= Math.min(y1, y2) &&
+    point.y <= Math.max(y1, y2)
+  ) {
+    return (point.x - x1) * (y2 - y1) === (point.y - y1) * (x2 - x1);
+  }
+  return false;
+}
+
+function wireHasPoint(wire, point, segments = getWireSegments(wire)) {
+  return Boolean(segments?.some((segment) => pointOnSegment(point, segment)));
+}
+
+function getWirePointAt(wireIndex, segmentIndex, position) {
+  const segment = getWireSegments(wires[wireIndex])?.[segmentIndex];
+  if (!segment) return null;
+  const [x1, y1, x2, y2] = segment;
+  if (y1 === y2) {
+    return {
+      x: Math.max(Math.min(x1, x2), Math.min(Math.max(x1, x2), snap(position.x))),
+      y: y1,
+    };
+  }
+  if (x1 === x2) {
+    return {
+      x: x1,
+      y: Math.max(Math.min(y1, y2), Math.min(Math.max(y1, y2), snap(position.y))),
+    };
+  }
+  if (
+    Math.abs(x2 - x1) === Math.abs(y2 - y1) &&
+    x1 !== x2
+  ) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const t = Math.max(
+      0,
+      Math.min(1, ((position.x - x1) * dx + (position.y - y1) * dy) / (dx * dx + dy * dy))
+    );
+    const stepCount = Math.min(
+      Math.floor(Math.abs(dx) / GRID),
+      Math.round((t * Math.abs(dx)) / GRID)
+    );
+    return {
+      x: x1 + Math.sign(dx) * stepCount * GRID,
+      y: y1 + Math.sign(dy) * stepCount * GRID,
+    };
+  }
+  return null;
+}
+
+function addWireJunction(wireIndex, point) {
+  const wire = wires[wireIndex];
+  if (!wire.junctionPoints) wire.junctionPoints = [];
+  if (!wire.junctionPoints.some((junction) => junction.x === point.x && junction.y === point.y)) {
+    wire.junctionPoints.push({ x: point.x, y: point.y });
+  }
+}
+
+function complete45WireDraft(
+  endPin,
+  targetWireHit,
+  pointerWorld,
+  freeEndpointOverride = null
+) {
+  const draft = wireDrawingDraft;
+  if (!draft) return false;
+
+  const lastPoint = draft.points[draft.points.length - 1];
+  const endPosition = endPin
+    ? endPin.pos
+    : targetWireHit
+      ? getWirePointAt(
+          targetWireHit.wireIndex,
+          targetWireHit.segmentIndex,
+          pointerWorld
+        )
+        : freeEndpointOverride ?? snap45Point(lastPoint, pointerWorld);
+  if (!endPosition) return false;
+
+  const routeTail = route45ToEndpoint(lastPoint, endPosition);
+  const points = [...draft.points, ...routeTail];
+  if (
+    points.length < 2 ||
+    (points.length === 2 &&
+      points[0].x === points[1].x &&
+      points[0].y === points[1].y)
+  ) {
+    statusMessage = "Add a bend or move the pointer to finish this wire";
+    return false;
+  }
+
+  const wire = {
+    fromPin: draft.start.pin,
+    toPin: endPin?.pin ?? null,
+    ...(draft.start.pin ? {} : { fromPoint: draft.start.pos }),
+    ...(endPin ? {} : { toPoint: endPosition }),
+    routePoints: points.slice(1, -1),
+    netId:
+      draft.start.pin?.netId ??
+      endPin?.pin.netId ??
+      (draft.branchSource
+        ? wires[draft.branchSource.wireIndex]?.netId
+        : targetWireHit
+          ? wires[targetWireHit.wireIndex]?.netId
+          : undefined),
+  };
+  wires.push(wire);
+  const wireIndex = wires.length - 1;
+  if (draft.branchSource) {
+    addWireJunction(draft.branchSource.wireIndex, draft.branchSource.point);
+  }
+  if (targetWireHit) addWireJunction(targetWireHit.wireIndex, endPosition);
+  if (
+    (draft.start.pin && endPin) ||
+    draft.branchSource ||
+    targetWireHit
+  ) {
+    syncCircuit();
+  }
+  selectedWireIndices.clear();
+  selectedWireIndices.add(wireIndex);
+  clearNodeSelection();
+  wireDrawingDraft = null;
+  statusMessage =
+    targetWireHit || draft.branchSource
+      ? "45° wire connected with a junction"
+      : endPin
+        ? "45° wire connected to pin"
+        : "45° free wire added";
+  return true;
+}
+
+function pruneWireJunctions(candidateWires = wires) {
+  const points = new Map();
+  for (const wire of candidateWires) {
+    for (const point of wire.junctionPoints ?? []) {
+      points.set(`${point.x},${point.y}`, point);
+    }
+  }
+  let changed = false;
+  for (const [key, point] of points) {
+    const participants = candidateWires.filter((wire) => wireHasPoint(wire, point)).length;
+    if (participants >= 2) continue;
+    for (const wire of candidateWires) {
+      const before = wire.junctionPoints?.length ?? 0;
+      if (!before) continue;
+      wire.junctionPoints = wire.junctionPoints.filter(
+        (junction) => `${junction.x},${junction.y}` !== key
+      );
+      if (wire.junctionPoints.length !== before) changed = true;
+      if (wire.junctionPoints.length === 0) delete wire.junctionPoints;
+    }
+  }
+  return changed;
+}
+
+function getWirePoints(w) {
+  const segments = getWireSegments(w);
+  if (!segments) return null;
+  return [
+    { x: segments[0][0], y: segments[0][1] },
+    ...segments.map(([, , x, y]) => ({ x, y })),
+  ];
+}
+
+function getWireRouteHandles(w) {
+  const segments = getWireSegments(w);
+  if (!segments) return [];
+  const handles = [];
+  for (let index = 1; index < segments.length - 1; index++) {
+    const run = getWireSegmentRun(segments, index);
+    if (!run || !run.axis || run.start !== index || run.end >= segments.length - 1) {
+      continue;
+    }
+    if (
+      getSegmentOrientation(segments[run.start - 1])?.startsWith("diagonal") ||
+      getSegmentOrientation(segments[run.end + 1])?.startsWith("diagonal")
+    ) {
+      continue;
+    }
+    if (wireJunctionInRun(w, run, segments)) continue;
+    const [x1, y1] = segments[run.start];
+    const [, , x2, y2] = segments[run.end];
+    handles.push({
+      segmentIndex: run.start,
+      axis: run.axis,
+      x: run.axis === "y" ? (x1 + x2) * 0.5 : x1,
+      y: run.axis === "x" ? (y1 + y2) * 0.5 : y1,
+    });
+  }
+  return handles;
+}
+
+function getWireSegmentRun(segments, segmentIndex) {
+  const orientation = getSegmentOrientation;
+  const selectedOrientation = orientation(segments?.[segmentIndex]);
+  if (!selectedOrientation) return null;
+  let start = segmentIndex;
+  let end = segmentIndex;
+  while (start > 0 && orientation(segments[start - 1]) === selectedOrientation) start--;
+  while (
+    end < segments.length - 1 &&
+    orientation(segments[end + 1]) === selectedOrientation
+  ) {
+    end++;
+  }
+  return {
+    start,
+    end,
+    axis:
+      selectedOrientation === "horizontal"
+        ? "y"
+        : selectedOrientation === "vertical"
+          ? "x"
+          : null,
+  };
+}
+
+function wireJunctionInRun(wire, run, segments) {
+  for (let index = run.start; index <= run.end; index++) {
+    if (junctionOnWireSegment(wire, index, segments)) return true;
+  }
+  return false;
+}
+
+function hitTestWireRouteHandle(wx, wy) {
+  const threshold = 9 / camera.zoom;
+  for (const wireIndex of selectedWireIndices) {
+    for (const handle of getWireRouteHandles(wires[wireIndex])) {
+      if (Math.hypot(wx - handle.x, wy - handle.y) <= threshold) {
+        return { wireIndex, ...handle };
+      }
+    }
+  }
+  return null;
+}
+
+function hitTestFreeWireEndpoint(wx, wy) {
+  const threshold = 9 / camera.zoom;
+  for (const wireIndex of selectedWireIndices) {
+    const wire = wires[wireIndex];
+    for (const side of ["from", "to"]) {
+      if (wire[`${side}Pin`]) continue;
+      const position = getWireEndpointPosition(wire, side);
+      if (
+        position &&
+        Math.hypot(wx - position.x, wy - position.y) <= threshold
+      ) {
+        return { wireIndex, side };
+      }
+    }
+  }
+  return null;
+}
+
+function setWireEndpointPosition(wire, side, position) {
+  const points = getWirePoints(wire);
+  if (!points) return;
+  if (points.length > 2) {
+    const routeIndex = side === "from" ? 1 : points.length - 2;
+    const oldPosition = getWireEndpointPosition(wire, side);
+    const routePoint = points[routeIndex];
+    if (oldPosition && routePoint.x === oldPosition.x) routePoint.x = position.x;
+    else if (oldPosition && routePoint.y === oldPosition.y) routePoint.y = position.y;
+    wire.routePoints = points.slice(1, -1);
+  } else {
+    delete wire.routePoints;
+  }
+  delete wire.routeX;
+  delete wire.routeY;
+}
+
+function moveFreeWireEndpoint(wireIndex, side, position) {
+  const wire = wires[wireIndex];
+  setWireEndpointPosition(wire, side, position);
+  wire[`${side}Pin`] = null;
+  wire[`${side}Point`] = position;
+}
+
+function attachFreeWireEndpoint(wireIndex, side, pin) {
+  const wire = wires[wireIndex];
+  const owner = findPinOwner(pin);
+  if (!owner) throw new Error("Cannot attach wire to a missing pin");
+  setWireEndpointPosition(wire, side, getPinWorldPos(owner.node, owner.pin));
+  wire[`${side}Pin`] = pin;
+  delete wire[`${side}Point`];
+}
+
+function canRouteWireAt(index, segmentIndex, position, axis) {
+  const wire = wires[index];
+  const segments = getWireSegments(wire);
+  const run = segments && getWireSegmentRun(segments, segmentIndex);
+  if (!segments || !run || run.start === 0 || run.end >= segments.length - 1) {
+    return false;
+  }
+  if (wireJunctionInRun(wire, run, segments)) return false;
+  const [x1, y1] = segments[run.start];
+  const [, , x2, y2] = segments[run.end];
+  if (axis === "y") {
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    return !nodes.some(
+      (node) =>
+        position > node.y &&
+        position < node.y + node.h &&
+        maxX >= node.x &&
+        minX <= node.x + node.w
+    );
+  }
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  return !nodes.some(
+    (node) =>
+      position > node.x &&
+      position < node.x + node.w &&
+      maxY >= node.y &&
+      minY <= node.y + node.h
+  );
+}
+
+function junctionOnWireSegment(wire, segmentIndex, segments = getWireSegments(wire)) {
+  const segment = segments?.[segmentIndex];
+  return Boolean(
+    segment &&
+      wire.junctionPoints?.some((point) => pointOnSegment(point, segment))
+  );
+}
+
+function moveWireSegment(index, segmentIndex, position, axis) {
+  const wire = wires[index];
+  const segments = getWireSegments(wire);
+  const run = segments && getWireSegmentRun(segments, segmentIndex);
+  const points = getWirePoints(wire);
+  if (
+    !points ||
+    !run ||
+    run.axis !== axis ||
+    run.start === 0 ||
+    run.end >= segments.length - 1 ||
+    wireJunctionInRun(wire, run, segments)
+  ) {
+    return false;
+  }
+  const currentPosition = axis === "y" ? points[run.start].y : points[run.start].x;
+  if (position === currentPosition) return false;
+  for (let pointIndex = run.start; pointIndex <= run.end + 1; pointIndex++) {
+    points[pointIndex][axis] = position;
+  }
+  wire.routePoints = points.slice(1, -1);
+  delete wire.routeX;
+  delete wire.routeY;
+  return true;
+}
+
+function addWireBend(
+  index,
+  segmentIndex,
+  world,
+  use45DegreeBends = wire45DegreeBendsEnabled
+) {
+  const wire = wires[index];
+  const points = getWirePoints(wire);
+  if (!points) return false;
+  if (points.length - 2 + 4 > 1024) {
+    statusMessage = "A wire cannot have more than 1024 bend points";
+    return false;
+  }
+  const start = points[segmentIndex];
+  const end = points[segmentIndex + 1];
+  if (junctionOnWireSegment(wire, segmentIndex)) {
+    statusMessage = "Disconnect the branch before bending this segment";
+    return false;
+  }
+  const horizontal = start.y === end.y;
+  if (!horizontal && start.x !== end.x) {
+    statusMessage = "Only orthogonal wire segments can be bent";
+    return false;
+  }
+  const length = horizontal
+    ? Math.abs(end.x - start.x)
+    : Math.abs(end.y - start.y);
+  if (length < (use45DegreeBends ? 4 : 2) * GRID) {
+    statusMessage = "This segment is too short for a grid bend";
+    return false;
+  }
+
+  const step = GRID;
+  if (use45DegreeBends && horizontal) {
+    const direction = end.x >= start.x ? 1 : -1;
+    const centerX = snap((start.x + end.x) * 0.5);
+    const firstX = centerX - direction * 2 * step;
+    const lastX = centerX + direction * 2 * step;
+    if ((firstX - start.x) * direction < 0 || (end.x - lastX) * direction < 0) {
+      statusMessage = "This segment is too short for a grid bend";
+      return false;
+    }
+    const offsetY = world.y >= start.y ? step : -step;
+    points.splice(
+      segmentIndex + 1,
+      0,
+      { x: firstX, y: start.y },
+      { x: centerX - direction * step, y: start.y + offsetY },
+      { x: centerX + direction * step, y: start.y + offsetY },
+      { x: lastX, y: start.y }
+    );
+  } else if (use45DegreeBends) {
+    const direction = end.y >= start.y ? 1 : -1;
+    const centerY = snap((start.y + end.y) * 0.5);
+    const firstY = centerY - direction * 2 * step;
+    const lastY = centerY + direction * 2 * step;
+    if ((firstY - start.y) * direction < 0 || (end.y - lastY) * direction < 0) {
+      statusMessage = "This segment is too short for a grid bend";
+      return false;
+    }
+    const offsetX = world.x >= start.x ? step : -step;
+    points.splice(
+      segmentIndex + 1,
+      0,
+      { x: start.x, y: firstY },
+      { x: start.x + offsetX, y: centerY - direction * step },
+      { x: start.x + offsetX, y: centerY + direction * step },
+      { x: start.x, y: lastY }
+    );
+  } else if (horizontal) {
+    const centerX = snap((start.x + end.x) * 0.5);
+    const direction = end.x >= start.x ? 1 : -1;
+    const offsetY = world.y >= start.y ? step : -step;
+    points.splice(
+      segmentIndex + 1,
+      0,
+      { x: centerX - direction * step, y: start.y },
+      { x: centerX - direction * step, y: start.y + offsetY },
+      { x: centerX + direction * step, y: start.y + offsetY },
+      { x: centerX + direction * step, y: start.y }
+    );
+  } else {
+    const centerY = snap((start.y + end.y) * 0.5);
+    const direction = end.y >= start.y ? 1 : -1;
+    const offsetX = world.x >= start.x ? step : -step;
+    points.splice(
+      segmentIndex + 1,
+      0,
+      { x: start.x, y: centerY - direction * step },
+      { x: start.x + offsetX, y: centerY - direction * step },
+      { x: start.x + offsetX, y: centerY + direction * step },
+      { x: start.x, y: centerY + direction * step }
+    );
+  }
+  wire.routePoints = points.slice(1, -1);
+  delete wire.routeX;
+  delete wire.routeY;
+  return true;
+}
+
 function hitTestWire(wx, wy, threshold = 7) {
   for (let i = wires.length - 1; i >= 0; i--) {
     const segs = getWireSegments(wires[i]);
     if (!segs) continue;
-    for (const [ax, ay, bx, by] of segs) {
-      if (distToSegment(wx, wy, ax, ay, bx, by) <= threshold) {
-        return i;
+    let bestDistance = threshold;
+    let bestSegmentIndex = -1;
+    for (let segmentIndex = 0; segmentIndex < segs.length; segmentIndex++) {
+      const [ax, ay, bx, by] = segs[segmentIndex];
+      const distance = distToSegment(wx, wy, ax, ay, bx, by);
+      if (distance <= bestDistance) {
+        bestDistance = distance;
+        bestSegmentIndex = segmentIndex;
       }
     }
+    if (bestSegmentIndex !== -1) return { wireIndex: i, segmentIndex: bestSegmentIndex };
   }
   return null;
 }
@@ -1085,27 +1890,31 @@ function deleteSelected() {
     wires = wires.filter((_, index) => !selectedWireIndices.has(index));
     activeCircuit.wires = wires;
     pruneWireBundles(wires);
+    pruneWireJunctions(wires);
     selectedWireIndices.clear();
     syncCircuit();
     return;
   }
 
-  if (selectedNodeId !== null) {
-    const nodeIdx = nodes.findIndex((n) => n.id === selectedNodeId);
-    if (nodeIdx !== -1) {
-      const removed = nodes[nodeIdx];
-      const pinIds = new Set(removed.pins.map((p) => p.id));
-      for (let i = wires.length - 1; i >= 0; i--) {
-        if (pinIds.has(wires[i].fromPin.id) || pinIds.has(wires[i].toPin.id)) {
-          wires.splice(i, 1);
-        }
-      }
-      nodes.splice(nodeIdx, 1);
-      selectedNodeId = null;
-      selectedWireIndices.clear();
-      pruneWireBundles(wires);
-      syncCircuit();
-    }
+  if (selectedNodeIds.size > 0) {
+    const selectedPins = new Set(
+      nodes
+        .filter((node) => selectedNodeIds.has(node.id))
+        .flatMap((node) => node.pins.map((pin) => pin.id))
+    );
+    wires = wires.filter(
+      (wire) =>
+        !selectedPins.has(wire.fromPin?.id) &&
+        !selectedPins.has(wire.toPin?.id)
+    );
+    activeCircuit.wires = wires;
+    nodes = nodes.filter((node) => !selectedNodeIds.has(node.id));
+    activeCircuit.nodes = nodes;
+    clearNodeSelection();
+    selectedWireIndices.clear();
+    pruneWireJunctions(wires);
+    pruneWireBundles(wires);
+    syncCircuit();
   }
 }
 
@@ -1116,6 +1925,9 @@ function nodeCloneProperties(node) {
   }
   if (node.type === "clock") return { halfPeriod: node.halfPeriod };
   if (node.type === "dff") {
+    return { risingEdge: node.risingEdge, delay: node.delay };
+  }
+  if (node.type === "jkff") {
     return { risingEdge: node.risingEdge, delay: node.delay };
   }
   if (node.type === "memory") {
@@ -1136,40 +1948,119 @@ function nodeCloneProperties(node) {
   return {};
 }
 
-function duplicateNode(source) {
-  if (!source) return false;
-  const id = nextNodeId++;
-  const x = snap(source.x + GRID * 2);
-  const y = snap(source.y + GRID * 2);
-  const clone = makeNode(
-    source.type,
-    id,
-    x,
-    y,
-    nodeCloneProperties(source),
-    allocNet
-  );
-  setNodeRotation(clone, source.rotation);
-  clone.x = x;
-  clone.y = y;
-  nodes.push(clone);
-  selectedNodeId = clone.id;
-  selectedWireIndices.clear();
-  rebuildWasmAndDriveSwitches();
-  statusMessage = `Duplicated ${source.type}`;
-  return true;
-}
-
 function copySelectedNode() {
-  const selectedNode = nodes.find((node) => node.id === selectedNodeId);
-  if (!selectedNode) return false;
-  copiedNode = structuredClone(selectedNode);
-  statusMessage = `Copied ${selectedNode.type}`;
+  const selectedNodes = nodes.filter((node) => selectedNodeIds.has(node.id));
+  if (selectedNodes.length === 0) return false;
+  const selectedPinIds = new Set(
+    selectedNodes.flatMap((node) => node.pins.map((pin) => pin.id))
+  );
+  copiedSelection = {
+    nodes: structuredClone(selectedNodes),
+    wires: wires
+      .filter(
+        (wire) =>
+          wire.fromPin &&
+          wire.toPin &&
+          selectedPinIds.has(wire.fromPin.id) &&
+          selectedPinIds.has(wire.toPin.id)
+      )
+      .map((wire) => ({
+        fromPinId: wire.fromPin.id,
+        toPinId: wire.toPin.id,
+        netId: wire.netId,
+        ...(wire.routePoints === undefined
+          ? {}
+          : { routePoints: structuredClone(wire.routePoints) }),
+      })),
+  };
+  statusMessage = `Copied ${selectedNodes.length} component${selectedNodes.length === 1 ? "" : "s"}`;
   return true;
 }
 
-function pasteCopiedNode() {
-  return duplicateNode(copiedNode);
+function pasteCopiedSelection() {
+  if (!copiedSelection || copiedSelection.nodes.length === 0) return false;
+  const sourceNodes = copiedSelection.nodes;
+  const requiredNets = sourceNodes.reduce(
+    (count, node) => count + node.pins.length,
+    0
+  );
+  if (nodes.length + sourceNodes.length > MAX_NODES) {
+    throw new Error(`Circuit cannot contain more than ${MAX_NODES} components`);
+  }
+  if (nextNetId + requiredNets > MAX_NETS) {
+    throw new Error(`Circuit exceeds the prototype ${MAX_NETS}-net limit`);
+  }
+  const minX = Math.min(...sourceNodes.map((node) => node.x));
+  const minY = Math.min(...sourceNodes.map((node) => node.y));
+  const offsetX = snap(minX + GRID * 2) - minX;
+  const offsetY = snap(minY + GRID * 2) - minY;
+  const clones = [];
+  const pinMap = new Map();
+
+  for (const source of sourceNodes) {
+    if (source.type === "moduleInstance" && !modules.has(source.moduleName)) {
+      throw new Error(`Unknown module '${source.moduleName}'`);
+    }
+    const clone = makeNode(
+      source.type,
+      nextNodeId++,
+      source.x + offsetX,
+      source.y + offsetY,
+      nodeCloneProperties(source),
+      allocNet
+    );
+    setNodeRotation(clone, source.rotation);
+    clone.x = source.x + offsetX;
+    clone.y = source.y + offsetY;
+    for (const sourcePin of source.pins) {
+      const clonePin = clone.pins.find(
+        (pin) => pin.id.slice(pin.id.indexOf(":") + 1) ===
+          sourcePin.id.slice(sourcePin.id.indexOf(":") + 1)
+      );
+      if (!clonePin) throw new Error(`Could not map pin '${sourcePin.id}'`);
+      pinMap.set(sourcePin.id, clonePin);
+    }
+    clones.push(clone);
+  }
+
+  nodes.push(...clones);
+  for (const sourceWire of copiedSelection.wires) {
+    const fromPin = pinMap.get(sourceWire.fromPinId);
+    const toPin = pinMap.get(sourceWire.toPinId);
+    if (!fromPin || !toPin) continue;
+    unifyNets(fromPin.netId, toPin.netId);
+    wires.push({
+      fromPin,
+      toPin,
+      netId: fromPin.netId,
+      ...(sourceWire.routePoints === undefined
+        ? {}
+        : {
+            routePoints: sourceWire.routePoints.map((point) => ({
+              x: point.x + offsetX,
+              y: point.y + offsetY,
+            })),
+          }),
+    });
+  }
+  selectedWireIndices.clear();
+  selectedNodeIds.clear();
+  for (const node of clones) selectedNodeIds.add(node.id);
+  selectedNodeId = clones[clones.length - 1].id;
+  rebuildWasmAndDriveSwitches();
+  statusMessage = `Pasted ${clones.length} component${clones.length === 1 ? "" : "s"}`;
+  return true;
+}
+
+function selectNode(id) {
+  selectedNodeIds.clear();
+  selectedNodeIds.add(id);
+  selectedNodeId = id;
+}
+
+function clearNodeSelection() {
+  selectedNodeIds.clear();
+  selectedNodeId = null;
 }
 
 function pruneWireBundles(candidateWires) {
@@ -1205,6 +2096,59 @@ function unbundleSelectedWires() {
   pruneWireBundles(wires);
 }
 
+function setWireToolEnabled(enabled) {
+  wireToolEnabled = enabled;
+  if (enabled) parallelToolEnabled = false;
+  else {
+    wireDrawingDraft = null;
+    wire45DegreeBendsEnabled = false;
+    document
+      .getElementById("btn-wire-45")
+      .setAttribute("aria-pressed", "false");
+  }
+  document.getElementById("btn-wire").setAttribute("aria-pressed", String(enabled));
+  document.getElementById("btn-parallel").setAttribute("aria-pressed", String(parallelToolEnabled));
+  canvas.style.cursor = enabled ? "crosshair" : "";
+  statusMessage = enabled
+    ? wire45DegreeBendsEnabled
+      ? "45° routing active — click bends, a pin to connect, or double-click to finish"
+      : "Wire tool active — drag on the grid to draw"
+    : "Wire tool off";
+}
+
+function setParallelToolEnabled(enabled) {
+  parallelToolEnabled = enabled;
+  if (enabled) {
+    wireToolEnabled = false;
+    wireDrawingDraft = null;
+    wire45DegreeBendsEnabled = false;
+    document
+      .getElementById("btn-wire-45")
+      .setAttribute("aria-pressed", "false");
+  }
+  document.getElementById("btn-parallel").setAttribute("aria-pressed", String(enabled));
+  document.getElementById("btn-wire").setAttribute("aria-pressed", String(wireToolEnabled));
+  canvas.style.cursor = enabled ? "crosshair" : "";
+  statusMessage = enabled
+    ? "Parallel tool active — drag from one wire to another"
+    : "Parallel tool off";
+}
+
+function setWire45DegreeBendsEnabled(enabled) {
+  wire45DegreeBendsEnabled = enabled;
+  document
+    .getElementById("btn-wire-45")
+    .setAttribute("aria-pressed", String(enabled));
+  if (enabled) {
+    setWireToolEnabled(true);
+    statusMessage =
+      "45° routing active — click to add bends, click a pin to connect, Enter or double-click to finish; Esc cancels";
+  } else {
+    wireDrawingDraft = null;
+    statusMessage = "45° routing off; wire drawing uses orthogonal routes";
+  }
+}
+
 window.addEventListener("keydown", (e) => {
   if (e.target instanceof HTMLElement && e.target.matches("input, select, textarea")) return;
   const commandKey = e.ctrlKey || e.metaKey;
@@ -1213,16 +2157,49 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (commandKey && e.key.toLowerCase() === "d") {
-    const selectedNode = nodes.find((node) => node.id === selectedNodeId);
-    if (duplicateNode(selectedNode)) e.preventDefault();
+    if (copySelectedNode() && pasteCopiedSelection()) e.preventDefault();
     return;
   }
   if (commandKey && e.key.toLowerCase() === "v") {
-    if (pasteCopiedNode()) e.preventDefault();
+    if (pasteCopiedSelection()) e.preventDefault();
     return;
   }
   if (!commandKey && e.key.toLowerCase() === "r") {
     rotateSelectedNode(e.shiftKey ? -90 : 90);
+    e.preventDefault();
+    return;
+  }
+  if (!commandKey && e.key.toLowerCase() === "w") {
+    setWireToolEnabled(!wireToolEnabled);
+    e.preventDefault();
+    return;
+  }
+  if (!commandKey && e.key.toLowerCase() === "p") {
+    setParallelToolEnabled(!parallelToolEnabled);
+    e.preventDefault();
+    return;
+  }
+  if (
+    e.key === "Escape" &&
+    (wireToolEnabled ||
+      parallelToolEnabled ||
+      wireDrawingDraft ||
+      interaction.mode === "wiring")
+  ) {
+    if (wireToolEnabled) setWireToolEnabled(false);
+    if (parallelToolEnabled) setParallelToolEnabled(false);
+    wireDrawingDraft = null;
+    if (interaction.mode === "wiring") {
+      interaction.mode = "idle";
+      interaction.wireStart = null;
+    }
+    e.preventDefault();
+    return;
+  }
+  if (e.key === "Enter" && wireDrawingDraft) {
+    const lastPoint =
+      wireDrawingDraft.points[wireDrawingDraft.points.length - 1];
+    complete45WireDraft(null, null, interaction.pointerWorld, lastPoint);
     e.preventDefault();
     return;
   }
@@ -1232,6 +2209,11 @@ window.addEventListener("keydown", (e) => {
   }
 });
 document.getElementById("btn-delete").onclick = deleteSelected;
+document.getElementById("btn-wire").onclick = () => setWireToolEnabled(!wireToolEnabled);
+document.getElementById("btn-parallel").onclick = () =>
+  setParallelToolEnabled(!parallelToolEnabled);
+document.getElementById("btn-wire-45").onclick = () =>
+  setWire45DegreeBendsEnabled(!wire45DegreeBendsEnabled);
 document.getElementById("btn-edit-memory").onclick = editSelectedMemoryImage;
 document.getElementById("btn-memory").onclick = () => {
   createMemoryNode();
@@ -1277,11 +2259,23 @@ document.getElementById("btn-next-ev").onclick = () => {
 // Pointer & Wheel Interactions
 // ---------------------------------------------------------------------------
 const interaction = {
-  mode: "idle", // "idle" | "panning" | "dragging" | "wiring"
+  mode: "idle", // "idle" | "panning" | "dragging" | "wiring" | "endpoint" | "routing"
   dragNode: null,
+  dragNodePositions: [],
+  dragStartNodePosition: { x: 0, y: 0 },
   dragOffset: { x: 0, y: 0 },
   dragMoved: false,
   wireStart: null,
+  wirePointerStart: null,
+  wireMoved: false,
+  routeWireIndex: null,
+  routeSegmentIndex: null,
+  routeAxis: null,
+  routeMoved: false,
+  branchSource: null,
+  endpointWireIndex: null,
+  endpointSide: null,
+  endpointMoved: false,
   hoveredPin: null,
   pointerWorld: { x: 0, y: 0 },
   lastScreen: { x: 0, y: 0 },
@@ -1293,40 +2287,138 @@ canvas.addEventListener("pointerdown", (e) => {
   interaction.pointerWorld = world;
   interaction.lastScreen = { x: sx, y: sy };
   interaction.dragMoved = false;
+  interaction.wireMoved = false;
+  interaction.wirePointerStart = { x: sx, y: sy };
+  interaction.branchSource = null;
+
+  if (wireDrawingDraft) {
+    const points = wireDrawingDraft.points;
+    interaction.mode = "wiring";
+    interaction.wireStart = {
+      pin: null,
+      pos: points[points.length - 1],
+    };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
 
   const pinHit = hitTestPin(world.x, world.y);
   if (pinHit) {
     interaction.mode = "wiring";
-    interaction.wireStart = pinHit;
+    interaction.wireStart = { pin: pinHit.pin, pos: pinHit.pos };
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  const endpointHit = hitTestFreeWireEndpoint(world.x, world.y);
+  if (endpointHit && !parallelToolEnabled) {
+    interaction.mode = "endpoint";
+    interaction.endpointWireIndex = endpointHit.wireIndex;
+    interaction.endpointSide = endpointHit.side;
+    interaction.endpointMoved = false;
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  const routeHandleHit = hitTestWireRouteHandle(world.x, world.y);
+  if (routeHandleHit && !parallelToolEnabled) {
+    interaction.mode = "routing";
+    interaction.routeWireIndex = routeHandleHit.wireIndex;
+    interaction.routeSegmentIndex = routeHandleHit.segmentIndex;
+    interaction.routeAxis = routeHandleHit.axis;
+    interaction.routeMoved = false;
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  if (wire45DegreeBendsEnabled && wireToolEnabled) {
+    const wireHit = hitTestWire(world.x, world.y);
+    if (wireHit) {
+      const point = getWirePointAt(wireHit.wireIndex, wireHit.segmentIndex, world);
+      if (point) {
+        interaction.mode = "wiring";
+        interaction.wireStart = { pin: null, pos: point };
+        interaction.branchSource = { wireIndex: wireHit.wireIndex, point };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+  }
+
+  if (parallelToolEnabled) {
+    const wireHit = hitTestWire(world.x, world.y);
+    if (wireHit) {
+      const point = getWirePointAt(wireHit.wireIndex, wireHit.segmentIndex, world);
+      if (point) {
+        interaction.mode = "wiring";
+        interaction.wireStart = { pin: null, pos: point };
+        interaction.branchSource = { wireIndex: wireHit.wireIndex, point };
+        canvas.setPointerCapture(e.pointerId);
+      }
+    } else {
+      statusMessage = "Start a parallel branch on an existing wire";
+    }
+    return;
+  }
+
+  if (wireToolEnabled) {
+    interaction.mode = "wiring";
+    interaction.wireStart = {
+      pin: null,
+      pos: { x: snap(world.x), y: snap(world.y) },
+    };
+    canvas.setPointerCapture(e.pointerId);
     return;
   }
 
   const nodeHit = hitTestNode(world.x, world.y);
   if (nodeHit) {
-    selectedNodeId = nodeHit.id;
+    if (e.shiftKey) {
+      if (selectedNodeIds.has(nodeHit.id)) {
+        selectedNodeIds.delete(nodeHit.id);
+        if (selectedNodeId === nodeHit.id) {
+          selectedNodeId = [...selectedNodeIds].pop() ?? null;
+        }
+        interaction.mode = "idle";
+        return;
+      } else {
+        selectedNodeIds.add(nodeHit.id);
+        selectedNodeId = nodeHit.id;
+      }
+    } else {
+      selectNode(nodeHit.id);
+    }
     selectedWireIndices.clear();
     interaction.mode = "dragging";
     interaction.dragNode = nodeHit;
+    interaction.dragNodePositions = nodes
+      .filter((node) => selectedNodeIds.has(node.id))
+      .map((node) => ({
+        node,
+        x: node.x,
+        y: node.y,
+      }));
+    interaction.dragStartNodePosition = { x: nodeHit.x, y: nodeHit.y };
     interaction.dragOffset = { x: world.x - nodeHit.x, y: world.y - nodeHit.y };
     return;
   }
 
   const wireHit = hitTestWire(world.x, world.y);
-  if (wireHit !== null) {
+  if (wireHit) {
     if (e.ctrlKey || e.metaKey) {
-      if (selectedWireIndices.has(wireHit)) selectedWireIndices.delete(wireHit);
-      else selectedWireIndices.add(wireHit);
+      if (selectedWireIndices.has(wireHit.wireIndex)) selectedWireIndices.delete(wireHit.wireIndex);
+      else selectedWireIndices.add(wireHit.wireIndex);
     } else {
       selectedWireIndices.clear();
-      selectedWireIndices.add(wireHit);
+      selectedWireIndices.add(wireHit.wireIndex);
     }
-    selectedNodeId = null;
+    clearNodeSelection();
     interaction.mode = "idle";
     return;
   }
 
   selectedWireIndices.clear();
-  selectedNodeId = null;
+  clearNodeSelection();
   interaction.mode = "panning";
 });
 
@@ -1335,14 +2427,82 @@ canvas.addEventListener("pointermove", (e) => {
   const world = screenToWorld(sx, sy);
   interaction.pointerWorld = world;
   interaction.hoveredPin = hitTestPin(world.x, world.y);
+  const hoveringRouteHandle = hitTestWireRouteHandle(world.x, world.y);
+  const hoveringWireEndpoint = hitTestFreeWireEndpoint(world.x, world.y);
+  canvas.style.cursor =
+    interaction.mode === "routing" || interaction.mode === "endpoint"
+      ? "grabbing"
+      : hoveringRouteHandle || hoveringWireEndpoint
+        ? "grab"
+        : wireToolEnabled || parallelToolEnabled
+          ? "crosshair"
+          : "";
+
+  if (
+    interaction.mode === "wiring" &&
+    interaction.wirePointerStart &&
+    Math.hypot(
+      sx - interaction.wirePointerStart.x,
+      sy - interaction.wirePointerStart.y
+    ) >= 6 * devicePixelRatio
+  ) {
+    interaction.wireMoved = true;
+  }
 
   if (interaction.mode === "panning") {
     camera.x += sx - interaction.lastScreen.x;
     camera.y += sy - interaction.lastScreen.y;
+  } else if (interaction.mode === "routing") {
+    const position = snap(interaction.routeAxis === "y" ? world.y : world.x);
+    const routeWire = wires[interaction.routeWireIndex];
+    const routeSegments = getWireSegments(routeWire);
+    const routeRun =
+      routeSegments &&
+      getWireSegmentRun(routeSegments, interaction.routeSegmentIndex);
+    if (
+      routeWire &&
+      routeRun &&
+      wireJunctionInRun(routeWire, routeRun, routeSegments)
+    ) {
+      statusMessage = "Disconnect the branch before bending this segment";
+    } else if (
+      canRouteWireAt(
+        interaction.routeWireIndex,
+        interaction.routeSegmentIndex,
+        position,
+        interaction.routeAxis
+      )
+    ) {
+      interaction.routeMoved =
+        moveWireSegment(
+          interaction.routeWireIndex,
+          interaction.routeSegmentIndex,
+          position,
+          interaction.routeAxis
+        ) || interaction.routeMoved;
+      if (statusMessage === "Route cannot cross a component") statusMessage = "";
+    } else {
+      statusMessage = "Route cannot cross a component";
+    }
+  } else if (interaction.mode === "endpoint") {
+    moveFreeWireEndpoint(
+      interaction.endpointWireIndex,
+      interaction.endpointSide,
+      { x: snap(world.x), y: snap(world.y) }
+    );
+    interaction.endpointMoved = true;
   } else if (interaction.mode === "dragging" && interaction.dragNode) {
     interaction.dragMoved = true;
-    interaction.dragNode.x = snap(world.x - interaction.dragOffset.x);
-    interaction.dragNode.y = snap(world.y - interaction.dragOffset.y);
+    const targetX = snap(world.x - interaction.dragOffset.x);
+    const targetY = snap(world.y - interaction.dragOffset.y);
+    const deltaX = targetX - interaction.dragStartNodePosition.x;
+    const deltaY = targetY - interaction.dragStartNodePosition.y;
+    for (const { node, x, y } of interaction.dragNodePositions) {
+      const previousPinPositions = getNodePinPositions(node);
+      node.x = snap(x + deltaX);
+      node.y = snap(y + deltaY);
+      updateWireRoutesForNodeChange(node, previousPinPositions);
+    }
   }
 
   interaction.lastScreen = { x: sx, y: sy };
@@ -1352,18 +2512,143 @@ canvas.addEventListener("pointerup", (e) => {
   const { sx, sy } = getCanvasPointer(e);
   const world = screenToWorld(sx, sy);
 
-  if (interaction.mode === "wiring" && interaction.wireStart) {
+  if (
+    wire45DegreeBendsEnabled &&
+    interaction.mode === "wiring" &&
+    interaction.wireStart
+  ) {
     const endPin = hitTestPin(world.x, world.y, 10);
-    if (endPin && endPin.pin.id !== interaction.wireStart.pin.id) {
-      const targetNet = interaction.wireStart.pin.netId;
-      unifyNets(targetNet, endPin.pin.netId);
-      wires.push({
-        fromPin: interaction.wireStart.pin,
-        toPin: endPin.pin,
-        netId: targetNet,
-      });
-      syncCircuit();
+    const targetWireHit = endPin ? null : hitTestWire(world.x, world.y);
+    const start = interaction.wireStart;
+    if (wireDrawingDraft) {
+      const repeatsStartPin =
+        endPin &&
+        endPin.pin.id === wireDrawingDraft.start.pin?.id &&
+        wireDrawingDraft.points.length === 1;
+      if (repeatsStartPin && !interaction.wireMoved) {
+        statusMessage = "45° route started — click bends, then a pin to connect";
+      } else if (endPin || targetWireHit) {
+        complete45WireDraft(endPin, targetWireHit, world);
+      } else if (interaction.wireMoved || e.detail >= 2) {
+        complete45WireDraft(null, null, world);
+      } else {
+        const lastPoint =
+          wireDrawingDraft.points[wireDrawingDraft.points.length - 1];
+        const point = snap45Point(lastPoint, world);
+        if (
+          point.x !== lastPoint.x ||
+          point.y !== lastPoint.y
+        ) {
+          wireDrawingDraft.points.push(point);
+          statusMessage =
+            "Bend added — click another bend, a pin to connect, or double-click to finish";
+        }
+      }
+    } else {
+      const draft = {
+        start,
+        points: [start.pos],
+        branchSource: interaction.branchSource,
+      };
+      wireDrawingDraft = draft;
+      const samePin = endPin && endPin.pin.id === start.pin?.id;
+      const sameBranchPoint =
+        targetWireHit &&
+        interaction.branchSource &&
+        targetWireHit.wireIndex === interaction.branchSource.wireIndex &&
+        !interaction.wireMoved;
+      if ((samePin || sameBranchPoint) && !interaction.wireMoved) {
+        statusMessage =
+          "45° route started — click bends, then a pin to connect";
+      } else if (endPin || targetWireHit || interaction.wireMoved) {
+        complete45WireDraft(endPin, targetWireHit, world);
+      } else {
+        statusMessage =
+          "45° route started — click bends, then a pin to connect; double-click for a free end";
+      }
     }
+  } else if (interaction.mode === "wiring" && interaction.wireStart) {
+    const endPin = hitTestPin(world.x, world.y, 10);
+    const targetWireHit = endPin ? null : hitTestWire(world.x, world.y);
+    const junctionEnd = targetWireHit
+      ? getWirePointAt(targetWireHit.wireIndex, targetWireHit.segmentIndex, world)
+      : null;
+    const endPosition = endPin
+      ? endPin.pos
+      : junctionEnd ?? { x: snap(world.x), y: snap(world.y) };
+    const start = interaction.wireStart;
+    if (
+      (endPin && endPin.pin.id === start.pin?.id) ||
+      (!endPin &&
+        Math.hypot(endPosition.x - start.pos.x, endPosition.y - start.pos.y) < GRID)
+    ) {
+      statusMessage = "Wire cancelled";
+    } else {
+      const wire = {
+        fromPin: start.pin,
+        toPin: endPin?.pin ?? null,
+        ...(start.pin ? {} : { fromPoint: start.pos }),
+        ...(endPin ? {} : { toPoint: endPosition }),
+      };
+      wire.netId = start.pin?.netId ?? endPin?.pin.netId;
+      wires.push(wire);
+      const newWireIndex = wires.length - 1;
+      if (interaction.branchSource) {
+        addWireJunction(interaction.branchSource.wireIndex, interaction.branchSource.point);
+      }
+      if (targetWireHit) addWireJunction(targetWireHit.wireIndex, endPosition);
+      if ((start.pin && endPin) || interaction.branchSource || targetWireHit) syncCircuit();
+      selectedWireIndices.clear();
+      selectedWireIndices.add(newWireIndex);
+      clearNodeSelection();
+      statusMessage =
+        interaction.branchSource || targetWireHit
+          ? "Parallel branch added with junction dots"
+          : start.pin || endPin
+            ? "Wire added; drag the free endpoint to connect it"
+            : "Free wire added";
+    }
+  } else if (interaction.mode === "endpoint") {
+    const wire = wires[interaction.endpointWireIndex];
+    if (wire) {
+      const endPin = hitTestPin(world.x, world.y, 10);
+      const targetWireHit = endPin ? null : hitTestWire(world.x, world.y);
+      const junctionEnd = targetWireHit
+        ? getWirePointAt(targetWireHit.wireIndex, targetWireHit.segmentIndex, world)
+        : null;
+      const otherPin = wire[
+        interaction.endpointSide === "from" ? "toPin" : "fromPin"
+      ];
+      if (endPin && endPin.pin.id !== otherPin?.id) {
+        attachFreeWireEndpoint(
+          interaction.endpointWireIndex,
+          interaction.endpointSide,
+          endPin.pin
+        );
+        const junctionsPruned = pruneWireJunctions();
+        if ((wire.fromPin && wire.toPin) || junctionsPruned) syncCircuit();
+        else wire.netId = wire.fromPin?.netId ?? wire.toPin?.netId;
+        statusMessage = "Wire connected to pin";
+      } else if (targetWireHit && junctionEnd) {
+        moveFreeWireEndpoint(interaction.endpointWireIndex, interaction.endpointSide, junctionEnd);
+        addWireJunction(targetWireHit.wireIndex, junctionEnd);
+        if (pruneWireJunctions()) syncCircuit();
+        statusMessage = "Wire joined at a junction";
+      } else if (interaction.endpointMoved) {
+        statusMessage = "Free endpoint moved";
+        if (pruneWireJunctions()) syncCircuit();
+      }
+    }
+  } else if (interaction.mode === "routing" && interaction.routeMoved) {
+    statusMessage = "Updated wire route";
+    if (pruneWireJunctions()) syncCircuit();
+  } else if (
+    interaction.mode === "dragging" &&
+    interaction.dragNode &&
+    interaction.dragMoved &&
+    pruneWireJunctions()
+  ) {
+    syncCircuit();
   } else if (
     interaction.mode === "dragging" &&
     interaction.dragNode &&
@@ -1378,7 +2663,57 @@ canvas.addEventListener("pointerup", (e) => {
 
   interaction.mode = "idle";
   interaction.dragNode = null;
+  interaction.dragNodePositions = [];
   interaction.wireStart = null;
+  interaction.wirePointerStart = null;
+  interaction.wireMoved = false;
+  interaction.branchSource = null;
+  interaction.routeWireIndex = null;
+  interaction.routeSegmentIndex = null;
+  interaction.routeAxis = null;
+  interaction.endpointWireIndex = null;
+  interaction.endpointSide = null;
+});
+
+canvas.addEventListener("pointercancel", () => {
+  interaction.mode = "idle";
+  interaction.dragNode = null;
+  interaction.dragNodePositions = [];
+  interaction.wireStart = null;
+  interaction.wirePointerStart = null;
+  interaction.wireMoved = false;
+  interaction.branchSource = null;
+  interaction.routeWireIndex = null;
+  interaction.routeSegmentIndex = null;
+  interaction.routeAxis = null;
+  interaction.endpointWireIndex = null;
+  interaction.endpointSide = null;
+});
+
+canvas.addEventListener("dblclick", (e) => {
+  if (wire45DegreeBendsEnabled) {
+    if (wireDrawingDraft) {
+      const { sx, sy } = getCanvasPointer(e);
+      complete45WireDraft(
+        null,
+        null,
+        screenToWorld(sx, sy)
+      );
+    }
+    return;
+  }
+  const { sx, sy } = getCanvasPointer(e);
+  const world = screenToWorld(sx, sy);
+  const hit = hitTestWire(world.x, world.y);
+  if (!hit) return;
+  selectedWireIndices.clear();
+  selectedWireIndices.add(hit.wireIndex);
+  clearNodeSelection();
+  if (addWireBend(hit.wireIndex, hit.segmentIndex, world)) {
+    statusMessage = wire45DegreeBendsEnabled
+      ? "Added 45° jog to wire"
+      : "Added bend; drag a cyan handle to reshape it";
+  }
 });
 
 canvas.addEventListener(
@@ -1399,6 +2734,7 @@ canvas.addEventListener(
 // Toolbar Actions
 // ---------------------------------------------------------------------------
 document.getElementById("btn-switch").onclick = () => createSwitchNode(120, 120);
+document.getElementById("btn-power").onclick = () => createPowerNode(120, 120);
 document.getElementById("btn-and").onclick = () => createGateNode("and", 260, 110);
 document.getElementById("btn-or").onclick = () => createGateNode("or", 260, 220);
 document.getElementById("btn-not").onclick = () => createGateNode("not", 260, 290);
@@ -1418,6 +2754,7 @@ document.getElementById("btn-mux").onclick = () => addLibraryCircuit("mux2", 420
 const moduleSelect = document.getElementById("sel-module");
 moduleSelect.onchange = updateModuleControls;
 document.getElementById("btn-new-module").onclick = createReusableModule;
+document.getElementById("btn-remove-module").onclick = removeSelectedModule;
 document.getElementById("btn-edit-module").onclick = () => {
   const module = modules.get(moduleSelect.value);
   if (module) activateCircuit(module, module.name);
@@ -1437,6 +2774,7 @@ document.getElementById("btn-add-module").onclick = () => {
 };
 document.getElementById("btn-clock").onclick = () => createClockNode(260, 290);
 document.getElementById("btn-dff").onclick = () => createDffNode(400, 200);
+document.getElementById("btn-jkff").onclick = () => createJkffNode(400, 200);
 document.getElementById("btn-export").onclick = () => {
   try {
     exportCircuitFile();
@@ -1477,6 +2815,7 @@ updateModuleControls();
 // Rendering Loop
 // ---------------------------------------------------------------------------
 function findPinOwner(targetPin) {
+  if (!targetPin) return null;
   for (const node of nodes) {
     for (const pin of node.pins) {
       if (pin.id === targetPin.id) return { node, pin };
@@ -1485,15 +2824,51 @@ function findPinOwner(targetPin) {
   return null;
 }
 
-function drawOrthogonal(x1, y1, x2, y2, color, width = 3) {
-  const midX = (x1 + x2) * 0.5;
+function drawOrthogonal(x1, y1, x2, y2, color, width = 3, routeX, routeY) {
+  const midX = routeX ?? snap((x1 + x2) * 0.5);
+  const midY = routeY ?? snap((y1 + y2) * 0.5);
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   ctx.beginPath();
   ctx.moveTo(x1, y1);
-  ctx.lineTo(midX, y1);
-  ctx.lineTo(midX, y2);
-  ctx.lineTo(x2, y2);
+  if (routeY !== undefined) {
+    ctx.lineTo(x1, midY);
+    ctx.lineTo(x2, midY);
+    ctx.lineTo(x2, y2);
+  } else {
+    ctx.lineTo(midX, y1);
+    ctx.lineTo(midX, y2);
+    ctx.lineTo(x2, y2);
+  }
+  ctx.stroke();
+}
+
+function drawWirePolyline(points, color, width = 3) {
+  if (points.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let index = 1; index < points.length; index++) {
+    ctx.lineTo(points[index].x, points[index].y);
+  }
+  ctx.stroke();
+}
+
+function drawWire(wire, color, width = 3) {
+  const segments = getWireSegments(wire);
+  if (!segments) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(segments[0][0], segments[0][1]);
+  for (const [, , x, y] of segments) ctx.lineTo(x, y);
   ctx.stroke();
 }
 
@@ -1502,51 +2877,104 @@ function getBundleColor(bundleId) {
 }
 
 function computeNetAssignments(candidateNodes, candidateWires) {
-  // 1. Collect all pins and initialize adjacency map
   const allPins = [];
-  const adj = new Map();
+  const pinPositions = new Map();
 
   for (const node of candidateNodes) {
     for (const pin of node.pins) {
       allPins.push(pin);
-      adj.set(pin.id, new Set());
+      pinPositions.set(pin.id, getPinWorldPos(node, pin));
     }
   }
 
-  // 2. Add edges from remaining wires only
-  for (const w of candidateWires) {
-    if (adj.has(w.fromPin.id) && adj.has(w.toPin.id)) {
-      adj.get(w.fromPin.id).add(w.toPin.id);
-      adj.get(w.toPin.id).add(w.fromPin.id);
+  const adjacency = new Map();
+  const addToken = (token) => {
+    if (!adjacency.has(token)) adjacency.set(token, new Set());
+  };
+  const connect = (left, right) => {
+    addToken(left);
+    addToken(right);
+    adjacency.get(left).add(right);
+    adjacency.get(right).add(left);
+  };
+  const pinToken = (pin) => `pin:${pin.id}`;
+  const wireToken = (index) => `wire:${index}`;
+  const junctionToken = (point) => `junction:${point.x},${point.y}`;
+
+  for (const pin of allPins) addToken(pinToken(pin));
+  for (let index = 0; index < candidateWires.length; index++) {
+    const wire = candidateWires[index];
+    const token = wireToken(index);
+    addToken(token);
+    if (wire.fromPin && pinPositions.has(wire.fromPin.id)) {
+      connect(token, pinToken(wire.fromPin));
+    }
+    if (wire.toPin && pinPositions.has(wire.toPin.id)) {
+      connect(token, pinToken(wire.toPin));
     }
   }
 
-  // 3. Find connected components and assign clean sequential netIds
+  const junctions = new Map();
+  for (const wire of candidateWires) {
+    for (const point of wire.junctionPoints ?? []) {
+      junctions.set(`${point.x},${point.y}`, point);
+    }
+  }
+  for (const point of junctions.values()) {
+    const token = junctionToken(point);
+    addToken(token);
+    for (let index = 0; index < candidateWires.length; index++) {
+      const wire = candidateWires[index];
+      const fromPosition = wire.fromPin
+        ? pinPositions.get(wire.fromPin.id)
+        : wire.fromPoint;
+      const toPosition = wire.toPin
+        ? pinPositions.get(wire.toPin.id)
+        : wire.toPoint;
+      const segments =
+        fromPosition && toPosition
+          ? getWireSegmentsBetween(wire, fromPosition, toPosition)
+          : null;
+      if (wireHasPoint(wire, point, segments)) connect(wireToken(index), token);
+    }
+  }
+
   const visited = new Set();
   const pinToNet = new Map();
+  const tokenToNet = new Map();
   let netCounter = 0;
 
   for (const pin of allPins) {
-    if (visited.has(pin.id)) continue;
+    const startToken = pinToken(pin);
+    if (visited.has(startToken)) continue;
 
     const netId = netCounter++;
-    const queue = [pin.id];
-    visited.add(pin.id);
+    const queue = [startToken];
+    visited.add(startToken);
 
     while (queue.length > 0) {
-      const currId = queue.shift();
-      pinToNet.set(currId, netId);
+      const currentToken = queue.shift();
+      tokenToNet.set(currentToken, netId);
+      if (currentToken.startsWith("pin:")) {
+        pinToNet.set(currentToken.slice(4), netId);
+      }
 
-      for (const neighborId of adj.get(currId) ?? []) {
-        if (!visited.has(neighborId)) {
-          visited.add(neighborId);
-          queue.push(neighborId);
+      for (const neighbor of adjacency.get(currentToken) ?? []) {
+        if (!visited.has(neighbor)) {
+          visited.add(neighbor);
+          queue.push(neighbor);
         }
       }
     }
   }
 
-  return { allPins, pinToNet, netCount: netCounter };
+  const wireToNet = new Map();
+  for (let index = 0; index < candidateWires.length; index++) {
+    const netId = tokenToNet.get(wireToken(index));
+    if (netId !== undefined) wireToNet.set(index, netId);
+  }
+
+  return { allPins, pinToNet, wireToNet, netCount: netCounter };
 }
 
 function applyNetAssignments(candidateWires, assignments) {
@@ -1554,9 +2982,10 @@ function applyNetAssignments(candidateWires, assignments) {
     pin.netId = assignments.pinToNet.get(pin.id);
   }
 
-  for (const wire of candidateWires) {
-    const mapped = assignments.pinToNet.get(wire.fromPin.id);
-    if (mapped !== undefined) wire.netId = mapped;
+  for (let index = 0; index < candidateWires.length; index++) {
+    const mapped = assignments.wireToNet.get(index);
+    if (mapped !== undefined) candidateWires[index].netId = mapped;
+    else delete candidateWires[index].netId;
   }
 }
 
@@ -1587,6 +3016,10 @@ function serializeCircuitGraph(circuit) {
         saved.risingEdge = node.risingEdge;
         saved.delay = node.delay.toString();
       }
+      if (node.type === "jkff") {
+        saved.risingEdge = node.risingEdge;
+        saved.delay = node.delay.toString();
+      }
       if (node.type === "memory") {
         saved.addressWidth = node.addressWidth;
         saved.wordWidth = node.wordWidth;
@@ -1603,8 +3036,20 @@ function serializeCircuitGraph(circuit) {
       return saved;
     }),
     wires: circuit.wires.map((wire) => ({
-      fromPin: wire.fromPin.id,
-      toPin: wire.toPin.id,
+      ...(wire.fromPin
+        ? { fromPin: wire.fromPin.id }
+        : { fromPoint: { ...wire.fromPoint } }),
+      ...(wire.toPin
+        ? { toPin: wire.toPin.id }
+        : { toPoint: { ...wire.toPoint } }),
+      ...(wire.routeX === undefined ? {} : { routeX: wire.routeX }),
+      ...(wire.routeY === undefined ? {} : { routeY: wire.routeY }),
+      ...(wire.routePoints === undefined
+        ? {}
+        : { routePoints: wire.routePoints.map(({ x, y }) => ({ x, y })) }),
+      ...(wire.junctionPoints === undefined
+        ? {}
+        : { junctionPoints: wire.junctionPoints.map(({ x, y }) => ({ x, y })) }),
       ...(wire.bundleId === undefined ? {} : { bundleId: wire.bundleId }),
     })),
   };
@@ -1614,7 +3059,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 5,
+    version: 9,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -1647,6 +3092,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
   }
   const stagedNodes = [];
   const pinById = new Map();
+  const pinPositionById = new Map();
   const nodeIds = new Set();
   const portNames = new Set();
   let temporaryNetId = 0;
@@ -1666,6 +3112,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
     if (
       ![
         "switch",
+        "power",
         "and",
         "or",
         "not",
@@ -1676,6 +3123,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "moduleInstance",
         "clock",
         "dff",
+        "jkff",
         "memory",
         "output",
       ].includes(saved.type)
@@ -1704,6 +3152,12 @@ function readCircuitGraph(graph, modulePortSpecs) {
       }
       properties.risingEdge = saved.risingEdge;
       properties.delay = parseU64(saved.delay, "DFF delay");
+    } else if (saved.type === "jkff") {
+      if (typeof saved.risingEdge !== "boolean") {
+        throw new Error(`JK flip-flop ${saved.id} has an invalid clock edge`);
+      }
+      properties.risingEdge = saved.risingEdge;
+      properties.delay = parseU64(saved.delay, "JK flip-flop delay");
     } else if (saved.type === "memory") {
       if (
         !Number.isInteger(saved.addressWidth) ||
@@ -1750,21 +3204,24 @@ function readCircuitGraph(graph, modulePortSpecs) {
       properties.ports = modulePortSpecs.get(saved.moduleName);
     }
 
+    const nodeX = snap(saved.x);
+    const nodeY = snap(saved.y);
     const node = makeNode(
       saved.type,
       saved.id,
-      saved.x,
-      saved.y,
+      nodeX,
+      nodeY,
       properties,
       () => temporaryNetId++
     );
     setNodeRotation(node, rotation);
-    node.x = saved.x;
-    node.y = saved.y;
+    node.x = nodeX;
+    node.y = nodeY;
     stagedNodes.push(node);
     for (const pin of node.pins) {
       if (pinById.has(pin.id)) throw new Error(`Duplicate pin ID '${pin.id}'`);
       pinById.set(pin.id, pin);
+      pinPositionById.set(pin.id, getPinWorldPos(node, pin));
     }
   }
 
@@ -1773,13 +3230,39 @@ function readCircuitGraph(graph, modulePortSpecs) {
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
       throw new Error(`Wire ${index + 1} must be an object`);
     }
-    if (typeof saved.fromPin !== "string" || typeof saved.toPin !== "string") {
-      throw new Error(`Wire ${index + 1} has invalid endpoints`);
-    }
-    const fromPin = pinById.get(saved.fromPin);
-    const toPin = pinById.get(saved.toPin);
-    if (!fromPin || !toPin || fromPin === toPin) {
-      throw new Error(`Wire ${index + 1} references an invalid pin`);
+    const readEndpoint = (side) => {
+      const pinId = saved[`${side}Pin`];
+      const point = saved[`${side}Point`];
+      if ((pinId === undefined) === (point === undefined)) {
+        throw new Error(`Wire ${index + 1} has an invalid ${side} endpoint`);
+      }
+      if (pinId !== undefined) {
+        if (typeof pinId !== "string") {
+          throw new Error(`Wire ${index + 1} has an invalid ${side} pin`);
+        }
+        const pin = pinById.get(pinId);
+        if (!pin) throw new Error(`Wire ${index + 1} references an invalid pin`);
+        return { pin, point: null };
+      }
+      if (
+        !point ||
+        typeof point !== "object" ||
+        Array.isArray(point) ||
+        !Number.isFinite(point.x) ||
+        !Number.isFinite(point.y) ||
+        Math.abs(point.x) > 10_000_000 ||
+        Math.abs(point.y) > 10_000_000
+      ) {
+        throw new Error(`Wire ${index + 1} has an invalid free ${side} endpoint`);
+      }
+      return { pin: null, point: { x: point.x, y: point.y } };
+    };
+    const fromEndpoint = readEndpoint("from");
+    const toEndpoint = readEndpoint("to");
+    const fromPin = fromEndpoint.pin;
+    const toPin = toEndpoint.pin;
+    if (fromPin && toPin && fromPin === toPin) {
+      throw new Error(`Wire ${index + 1} cannot connect a pin to itself`);
     }
     if (
       saved.bundleId !== undefined &&
@@ -1787,13 +3270,119 @@ function readCircuitGraph(graph, modulePortSpecs) {
     ) {
       throw new Error(`Wire ${index + 1} has an invalid bus bundle ID`);
     }
+    if (
+      saved.routeX !== undefined &&
+      (!Number.isFinite(saved.routeX) || Math.abs(saved.routeX) > 10_000_000)
+    ) {
+      throw new Error(`Wire ${index + 1} has an invalid route position`);
+    }
+    if (
+      saved.routeY !== undefined &&
+      (!Number.isFinite(saved.routeY) || Math.abs(saved.routeY) > 10_000_000)
+    ) {
+      throw new Error(`Wire ${index + 1} has an invalid route position`);
+    }
+    if (saved.routeX !== undefined && saved.routeY !== undefined) {
+      throw new Error(`Wire ${index + 1} cannot have both horizontal and vertical routes`);
+    }
+    if (
+      saved.routePoints !== undefined &&
+      (!Array.isArray(saved.routePoints) || saved.routePoints.length > 1024)
+    ) {
+      throw new Error(`Wire ${index + 1} has too many or invalid bend points`);
+    }
+    if (
+      saved.routePoints !== undefined &&
+      (saved.routeX !== undefined || saved.routeY !== undefined)
+    ) {
+      throw new Error(`Wire ${index + 1} cannot mix bend points with a legacy route`);
+    }
+    let routePoints;
+    if (saved.routePoints !== undefined) {
+      routePoints = saved.routePoints.map((point) => {
+        if (
+          !point ||
+          typeof point !== "object" ||
+          Array.isArray(point) ||
+          !Number.isFinite(point.x) ||
+          !Number.isFinite(point.y) ||
+          Math.abs(point.x) > 10_000_000 ||
+          Math.abs(point.y) > 10_000_000
+        ) {
+          throw new Error(`Wire ${index + 1} has an invalid bend point`);
+        }
+        return { x: point.x, y: point.y };
+      });
+      const start = fromPin
+        ? pinPositionById.get(fromPin.id)
+        : fromEndpoint.point;
+      const end = toPin ? pinPositionById.get(toPin.id) : toEndpoint.point;
+      const normalizedRoute = { routePoints };
+      normalizeWireRoutePoints(normalizedRoute, start, end);
+      routePoints = normalizedRoute.routePoints;
+      const points = [
+        start,
+        ...routePoints,
+        end,
+      ];
+      for (let pointIndex = 1; pointIndex < points.length; pointIndex++) {
+        const previous = points[pointIndex - 1];
+        const point = points[pointIndex];
+        if (!wireSegmentOrientation(previous, point)) {
+          throw new Error(
+            `Wire ${index + 1} bend points must form orthogonal or 45-degree segments`
+          );
+        }
+      }
+    }
+    if (
+      saved.junctionPoints !== undefined &&
+      (!Array.isArray(saved.junctionPoints) || saved.junctionPoints.length > 1024)
+    ) {
+      throw new Error(`Wire ${index + 1} has too many or invalid junctions`);
+    }
+    let junctionPoints;
+    if (saved.junctionPoints !== undefined) {
+      junctionPoints = saved.junctionPoints.map((point) => {
+        if (
+          !point ||
+          typeof point !== "object" ||
+          Array.isArray(point) ||
+          !Number.isFinite(point.x) ||
+          !Number.isFinite(point.y) ||
+          Math.abs(point.x) > 10_000_000 ||
+          Math.abs(point.y) > 10_000_000
+        ) {
+          throw new Error(`Wire ${index + 1} has an invalid junction`);
+        }
+        return { x: point.x, y: point.y };
+      });
+      const start = fromPin
+        ? pinPositionById.get(fromPin.id)
+        : fromEndpoint.point;
+      const end = toPin ? pinPositionById.get(toPin.id) : toEndpoint.point;
+      const segments = getWireSegmentsBetween(
+        { routeX: saved.routeX, routeY: saved.routeY, routePoints },
+        start,
+        end
+      );
+      if (junctionPoints.some((point) => !wireHasPoint({ junctionPoints: [] }, point, segments))) {
+        throw new Error(`Wire ${index + 1} has a junction outside its path`);
+      }
+    }
     if (saved.bundleId !== undefined) {
       bundleSizes.set(saved.bundleId, (bundleSizes.get(saved.bundleId) ?? 0) + 1);
     }
     return {
       fromPin,
       toPin,
-      netId: fromPin.netId,
+      ...(fromEndpoint.point ? { fromPoint: fromEndpoint.point } : {}),
+      ...(toEndpoint.point ? { toPoint: toEndpoint.point } : {}),
+      ...(fromPin || toPin ? { netId: fromPin?.netId ?? toPin?.netId } : {}),
+      ...(saved.routeX === undefined ? {} : { routeX: saved.routeX }),
+      ...(saved.routeY === undefined ? {} : { routeY: saved.routeY }),
+      ...(routePoints === undefined ? {} : { routePoints }),
+      ...(junctionPoints === undefined ? {} : { junctionPoints }),
       ...(saved.bundleId === undefined ? {} : { bundleId: saved.bundleId }),
     };
   });
@@ -1812,7 +3401,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -1910,6 +3499,10 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
       properties.risingEdge = sourceNode.risingEdge;
       properties.delay = sourceNode.delay;
     }
+    if (sourceNode.type === "jkff") {
+      properties.risingEdge = sourceNode.risingEdge;
+      properties.delay = sourceNode.delay;
+    }
     if (sourceNode.type === "memory") {
       properties.addressWidth = sourceNode.addressWidth;
       properties.wordWidth = sourceNode.wordWidth;
@@ -1947,13 +3540,39 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
     }
   }
   const clonedWires = source.wires.map((wire) => {
-    const fromPin = pinMap.get(wire.fromPin.id);
-    const toPin = pinMap.get(wire.toPin.id);
-    if (!fromPin || !toPin) throw new Error("Imported wire references a missing pin");
+    const fromPin = wire.fromPin ? pinMap.get(wire.fromPin.id) : null;
+    const toPin = wire.toPin ? pinMap.get(wire.toPin.id) : null;
+    if ((wire.fromPin && !fromPin) || (wire.toPin && !toPin)) {
+      throw new Error("Imported wire references a missing pin");
+    }
     return {
       fromPin,
       toPin,
-      netId: fromPin.netId,
+      ...(wire.fromPoint
+        ? { fromPoint: { x: wire.fromPoint.x + offsetX, y: wire.fromPoint.y } }
+        : {}),
+      ...(wire.toPoint
+        ? { toPoint: { x: wire.toPoint.x + offsetX, y: wire.toPoint.y } }
+        : {}),
+      ...(fromPin || toPin ? { netId: fromPin?.netId ?? toPin?.netId } : {}),
+      ...(wire.routeX === undefined ? {} : { routeX: wire.routeX + offsetX }),
+      ...(wire.routeY === undefined ? {} : { routeY: wire.routeY }),
+      ...(wire.routePoints === undefined
+        ? {}
+        : {
+            routePoints: wire.routePoints.map((point) => ({
+              x: point.x + offsetX,
+              y: point.y,
+            })),
+          }),
+      ...(wire.junctionPoints === undefined
+        ? {}
+        : {
+            junctionPoints: wire.junctionPoints.map((point) => ({
+              x: point.x + offsetX,
+              y: point.y,
+            })),
+          }),
       ...(wire.bundleId === undefined ? {} : { bundleId: wire.bundleId }),
     };
   });
@@ -2060,7 +3679,7 @@ function appendCircuitProject(project) {
   nextNodeId = importedNodeId;
   updateModuleControls();
   selectedWireIndices.clear();
-  selectedNodeId = null;
+  clearNodeSelection();
   interaction.mode = "idle";
   interaction.dragNode = null;
   interaction.wireStart = null;
@@ -2108,19 +3727,20 @@ function drawGateSymbol(node) {
   }
 
   if (node.type === "not") {
-    ctx.moveTo(x, y + 4);
-    ctx.lineTo(x + 54, y + 20);
-    ctx.lineTo(x, y + 36);
+    const midY = y + node.h / 2;
+    ctx.moveTo(x, midY - 20);
+    ctx.lineTo(x + 54, midY);
+    ctx.lineTo(x, midY + 20);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(x + 62, y + 20, 6, 0, Math.PI * 2);
+    ctx.arc(x + 62, midY, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(x + 68, y + 20);
-    ctx.lineTo(x + 80, y + 20);
+    ctx.moveTo(x + 68, midY);
+    ctx.lineTo(x + 80, midY);
     ctx.stroke();
     return;
   }
@@ -2141,6 +3761,73 @@ function drawGateSymbol(node) {
   ctx.stroke();
 }
 
+function getConnectionDiagnostics() {
+  const driversByNet = new Map();
+  for (const node of nodes) {
+    for (const pin of node.pins) {
+      if (pin.dir === "out" || pin.dir === "inout") {
+        driversByNet.set(pin.netId, (driversByNet.get(pin.netId) ?? 0) + 1);
+      }
+    }
+  }
+
+  const diagnostics = [];
+  for (const node of nodes) {
+    for (const pin of node.pins) {
+      if (pin.dir !== "in" || (driversByNet.get(pin.netId) ?? 0) > 0) continue;
+
+      const component =
+        node.type === "moduleInstance"
+          ? node.moduleName
+          : node.type === "port"
+            ? `${node.direction} port '${node.name}'`
+            : node.type === "memory"
+              ? `RAM ${2 ** node.addressWidth} x ${node.wordWidth}`
+              : node.type.toUpperCase();
+      const input = pin.portName ?? pin.label ?? pin.id.slice(pin.id.indexOf(":") + 1);
+      diagnostics.push({
+        node,
+        pin,
+        message: `${component} #${node.id}: input ${input} has no driver`,
+      });
+    }
+  }
+  return diagnostics;
+}
+
+function focusConnectionDiagnostic(diagnostic) {
+  selectNode(diagnostic.node.id);
+  selectedWireIndices.clear();
+  camera.x =
+    canvas.width / 2 -
+    (diagnostic.node.x + diagnostic.node.w / 2) * camera.zoom;
+  camera.y =
+    canvas.height / 2 -
+    (diagnostic.node.y + diagnostic.node.h / 2) * camera.zoom;
+}
+
+function updateDiagnosticsPanel(diagnostics) {
+  const signature = diagnostics.map((diagnostic) => diagnostic.message).join("\n");
+  if (diagnosticsPanel.dataset.signature === signature) return;
+
+  diagnosticsPanel.dataset.signature = signature;
+  diagnosticsPanel.classList.toggle("has-errors", diagnostics.length > 0);
+  diagnosticsSummary.textContent =
+    diagnostics.length === 0
+      ? "No connection errors"
+      : `${diagnostics.length} connection error${diagnostics.length === 1 ? "" : "s"} · click to locate`;
+  diagnosticsList.replaceChildren();
+  for (const diagnostic of diagnostics) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = diagnostic.message;
+    button.addEventListener("click", () => focusConnectionDiagnostic(diagnostic));
+    item.append(button);
+    diagnosticsList.append(item);
+  }
+}
+
 function render(nowMs = performance.now()) {
   const dtMs = Math.min(100, nowMs - lastFrameMs);
   lastFrameMs = nowMs;
@@ -2158,16 +3845,33 @@ function render(nowMs = performance.now()) {
   const states = editingModuleName
     ? new Uint8Array(MAX_NETS).fill(STATE_Z)
     : new Uint8Array(wasm.memory.buffer, sim.net_states_ptr(), sim.net_count());
+  const connectionDiagnostics = getConnectionDiagnostics();
+  const diagnosticPinIds = new Set(
+    connectionDiagnostics.map((diagnostic) => diagnostic.pin.id)
+  );
+  const diagnosticNodeIds = new Set(
+    connectionDiagnostics.map((diagnostic) => diagnostic.node.id)
+  );
+  const diagnosticNetIds = new Set(
+    connectionDiagnostics.map((diagnostic) => diagnostic.pin.netId)
+  );
+  updateDiagnosticsPanel(connectionDiagnostics);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   ctx.setTransform(camera.zoom, 0, 0, camera.zoom, camera.x, camera.y);
 
-  // Subtle grid dots
+  // Keep the grid visible while panning and avoid dense dots at low zoom.
   ctx.fillStyle = "#1e293b";
-  for (let gx = -400; gx <= 1600; gx += GRID) {
-    for (let gy = -400; gy <= 1200; gy += GRID) {
+  const visibleTopLeft = screenToWorld(0, 0);
+  const visibleBottomRight = screenToWorld(canvas.width, canvas.height);
+  const gridStep =
+    GRID * Math.max(1, Math.ceil(12 / (GRID * camera.zoom)));
+  const gridLeft = Math.floor(visibleTopLeft.x / gridStep) * gridStep;
+  const gridTop = Math.floor(visibleTopLeft.y / gridStep) * gridStep;
+  for (let gx = gridLeft; gx <= visibleBottomRight.x; gx += gridStep) {
+    for (let gy = gridTop; gy <= visibleBottomRight.y; gy += gridStep) {
       ctx.fillRect(gx - 1, gy - 1, 2, 2);
     }
   }
@@ -2176,34 +3880,29 @@ function render(nowMs = performance.now()) {
   const bundleLabels = new Map();
   for (let i = 0; i < wires.length; i++) {
     const w = wires[i];
-    const a = findPinOwner(w.fromPin);
-    const b = findPinOwner(w.toPin);
-    if (!a || !b) continue;
-    const p1 = getPinWorldPos(a.node, a.pin);
-    const p2 = getPinWorldPos(b.node, b.pin);
+    const fromPosition = getWireEndpointPosition(w, "from");
+    const toPosition = getWireEndpointPosition(w, "to");
+    if (!fromPosition || !toPosition) continue;
     const stateVal = states[w.netId] ?? STATE_Z;
     const selected = selectedWireIndices.has(i);
-    const stateColor = STATE_COLORS[stateVal] ?? STATE_COLORS[STATE_Z];
+    const stateColor = diagnosticNetIds.has(w.netId)
+      ? "#ef4444"
+      : STATE_COLORS[stateVal] ?? STATE_COLORS[STATE_Z];
     if (w.bundleId !== undefined) {
-      drawOrthogonal(
-        p1.x,
-        p1.y,
-        p2.x,
-        p2.y,
-        selected ? "#38bdf8" : getBundleColor(w.bundleId),
-        5
-      );
-      if (!selected) drawOrthogonal(p1.x, p1.y, p2.x, p2.y, stateColor, 2);
+      drawWire(w, "#020617", selected ? 9 : 7);
+      drawWire(w, selected ? "#38bdf8" : getBundleColor(w.bundleId), 5);
+      if (!selected) drawWire(w, stateColor, 2);
       let label = bundleLabels.get(w.bundleId);
       if (!label) {
         label = { count: 0, x: 0, y: 0 };
         bundleLabels.set(w.bundleId, label);
       }
       label.count++;
-      label.x += (p1.x + p2.x) / 2;
-      label.y += (p1.y + p2.y) / 2;
+      label.x += (fromPosition.x + toPosition.x) / 2;
+      label.y += (fromPosition.y + toPosition.y) / 2;
     } else {
-      drawOrthogonal(p1.x, p1.y, p2.x, p2.y, selected ? "#38bdf8" : stateColor, selected ? 5 : 3);
+      drawWire(w, "#020617", selected ? 8 : 6);
+      drawWire(w, selected ? "#38bdf8" : stateColor, selected ? 5 : 3);
     }
   }
   for (const [bundleId, label] of bundleLabels) {
@@ -2220,17 +3919,49 @@ function render(nowMs = performance.now()) {
     ctx.textAlign = "start";
   }
 
-  // Draft wire while dragging from a pin
-  if (interaction.mode === "wiring" && interaction.wireStart) {
+  if (wireDrawingDraft) {
+    const points = wireDrawingDraft.points;
+    const lastPoint = points[points.length - 1];
+    const end = interaction.hoveredPin
+      ? interaction.hoveredPin.pos
+      : snap45Point(lastPoint, interaction.pointerWorld);
+    drawWirePolyline(
+      [...points, ...route45ToEndpoint(lastPoint, end)],
+      "#38bdf8"
+    );
+    for (const point of points.slice(1)) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (interaction.mode === "wiring" && interaction.wireStart) {
     const start = interaction.wireStart.pos;
-    const end = interaction.hoveredPin ? interaction.hoveredPin.pos : interaction.pointerWorld;
-    drawOrthogonal(start.x, start.y, end.x, end.y, "#38bdf8");
+    const end = interaction.hoveredPin
+      ? interaction.hoveredPin.pos
+      : { x: snap(interaction.pointerWorld.x), y: snap(interaction.pointerWorld.y) };
+    if (wire45DegreeBendsEnabled) {
+      const end = interaction.hoveredPin
+        ? interaction.hoveredPin.pos
+        : snap45Point(start, interaction.pointerWorld);
+      drawWirePolyline(
+        [start, ...route45ToEndpoint(start, end)],
+        "#38bdf8"
+      );
+    } else {
+      drawOrthogonal(start.x, start.y, end.x, end.y, "#38bdf8");
+    }
   }
 
   // Nodes & pins
   for (const node of nodes) {
-    ctx.strokeStyle = node.id === selectedNodeId ? "#38bdf8" : "#64748b";
-    ctx.lineWidth = 2;
+    const hasDiagnostic = diagnosticNodeIds.has(node.id);
+    ctx.strokeStyle = hasDiagnostic
+      ? "#ef4444"
+      : selectedNodeIds.has(node.id)
+        ? "#38bdf8"
+        : "#64748b";
+    ctx.lineWidth = hasDiagnostic ? 3 : 2;
     ctx.fillStyle = "#1e293b";
     ctx.save();
     ctx.translate(node.x + node.w / 2, node.y + node.h / 2);
@@ -2261,6 +3992,12 @@ function render(nowMs = performance.now()) {
     ctx.font = "bold 12px monospace";
     if (node.type === "switch") {
       ctx.fillText(`SW: ${node.value === STATE_ONE ? "1" : "0"}`, node.x + 12, node.y + node.h / 2 + 4);
+    } else if (node.type === "power") {
+      ctx.fillText("PWR: 1", node.x + 12, node.y + node.h / 2 + 4);
+    } else if (node.type === "jkff") {
+      ctx.textAlign = "center";
+      ctx.fillText("JK FF", node.x + node.w / 2, node.y + node.h / 2 + 4);
+      ctx.textAlign = "start";
     } else if (
       node.type === "halfAdder" ||
       node.type === "mux2" ||
@@ -2311,21 +4048,76 @@ function render(nowMs = performance.now()) {
       const isHovered = interaction.hoveredPin?.pin.id === pin.id;
       const pState = states[pin.netId] ?? STATE_Z;
 
-      ctx.fillStyle = STATE_COLORS[pState] ?? STATE_COLORS[STATE_Z];
+      ctx.fillStyle = diagnosticPinIds.has(pin.id)
+        ? "#ef4444"
+        : STATE_COLORS[pState] ?? STATE_COLORS[STATE_Z];
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y, isHovered ? 7 : 5, 0, Math.PI * 2);
+      ctx.arc(
+        pos.x,
+        pos.y,
+        diagnosticPinIds.has(pin.id) ? 7 : isHovered ? 7 : 5,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
 
-      if (isHovered) {
-        ctx.strokeStyle = "#f8fafc";
+      if (isHovered || diagnosticPinIds.has(pin.id)) {
+        ctx.strokeStyle = diagnosticPinIds.has(pin.id) ? "#fecaca" : "#f8fafc";
         ctx.lineWidth = 2;
         ctx.stroke();
       }
     }
   }
 
+  for (let index = 0; index < wires.length; index++) {
+    const wire = wires[index];
+    const selected = selectedWireIndices.has(index);
+    if (selected) {
+      for (const handle of getWireRouteHandles(wire)) {
+        ctx.fillStyle = "#020617";
+        ctx.fillRect(handle.x - 7, handle.y - 7, 14, 14);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(handle.x - 4, handle.y - 4, 8, 8);
+      }
+    }
+    for (const side of ["from", "to"]) {
+      if (wire[`${side}Pin`]) continue;
+      const position = getWireEndpointPosition(wire, side);
+      if (!position) continue;
+      ctx.fillStyle = "#020617";
+      ctx.beginPath();
+      ctx.arc(position.x, position.y, selected ? 8 : 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fbbf24";
+      ctx.beginPath();
+      ctx.arc(position.x, position.y, selected ? 5 : 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const junctions = new Map();
+  for (const wire of wires) {
+    for (const point of wire.junctionPoints ?? []) {
+      junctions.set(`${point.x},${point.y}`, point);
+    }
+  }
+  for (const point of junctions.values()) {
+    const participants = wires.filter((wire) => wireHasPoint(wire, point));
+    if (participants.length < 2) continue;
+    const stateColor =
+      STATE_COLORS[states[participants[0].netId] ?? STATE_Z] ?? STATE_COLORS[STATE_Z];
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 7 / camera.zoom, 0, Math.PI * 2);
+    ctx.fillStyle = "#020617";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 4 / camera.zoom, 0, Math.PI * 2);
+    ctx.fillStyle = stateColor;
+    ctx.fill();
+  }
+
   document.getElementById("btn-delete").disabled =
-    selectedWireIndices.size === 0 && selectedNodeId === null;
+    selectedWireIndices.size === 0 && selectedNodeIds.size === 0;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
   document.getElementById("btn-edit-memory").disabled =
     !selectedNode || selectedNode.type !== "memory";
@@ -2339,7 +4131,7 @@ function render(nowMs = performance.now()) {
   const context = editingModuleName
     ? `Editing module ${editingModuleName}`
     : `${running ? "Running" : "Paused"}`;
-  hud.textContent = `t=${sim.now()} · ${context} · Click switch to toggle · Drag pin to wire · Ctrl/Cmd-click wires to bundle · Select wire/node, then Delete · Ctrl/Cmd+C copy, D duplicate · R/Shift+R rotate${statusMessage ? ` · ${statusMessage}` : ""}`;
+  hud.textContent = `t=${sim.now()} · ${context} · ${connectionDiagnostics.length} connection error${connectionDiagnostics.length === 1 ? "" : "s"} · Shift-click components to multi-select · Ctrl/Cmd+C and V to copy/paste · Ctrl/Cmd+D duplicate · R/Shift+R rotate · Click switch to toggle · Wire tool (W) draws grid wires · Parallel tool (P) branches between wires · Double-click wire for orthogonal bend (45° mode off) · 45° routing click-adds 45°/90° legs · Drag cyan handles to reshape · Drag yellow endpoints to move/snap to pins · Delete selection${statusMessage ? ` · ${statusMessage}` : ""}`;
   requestAnimationFrame(render);
 }
 
