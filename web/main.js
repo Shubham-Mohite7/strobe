@@ -7,6 +7,7 @@ const hud = document.getElementById("hud");
 const diagnosticsPanel = document.getElementById("diagnostics");
 const diagnosticsSummary = document.getElementById("diagnostics-summary");
 const diagnosticsList = document.getElementById("diagnostics-list");
+const matrixPrimitiveIds = new Map(); // root matrix node id -> sim primitive id
 
 const GRID = 20;
 const MAX_NETS = 4096;
@@ -404,8 +405,24 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       ),
     };
   }
-  throw new Error(`Unsupported node type '${type}'`);
-}
+  if (type === "matrix") {
+    const size = properties.size === 16 ? 16 : 8;
+    const bits = size === 16 ? 4 : 3;
+    const displaySize = size * GRID;
+    const pinNames = [
+      ...Array.from({ length: bits }, (_, i) => [`rowAddr${i}`, `R${i}`]),
+      ...Array.from({ length: bits }, (_, i) => [`colAddr${i}`, `C${i}`]),
+      ["d", "D"], ["plot", "PLOT"], ["fill", "FILL"], ["clk", "CLK"],
+    ];
+    const h = gridHeightForPinCount(pinNames.length, displaySize + 40);
+    const offsets = gridPinOffsets(pinNames.length, h);
+    return {
+      id, type, size, x, y,
+      w: displaySize + 60,
+      h,
+      pins: pinNames.map(([name, label], i) => pin(name, "in", 0, offsets[i], label)),
+    };
+  }
 
 function makeNode(type, id, x, y, properties, allocateNet) {
   const node = makeNodeBase(type, id, x, y, properties, allocateNet);
@@ -882,6 +899,20 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         net(0);
       } else if (node.type === "sevenSegment") {
         node.pins.forEach((_, index) => net(index));
+      } else if (node.type === "matrix") {
+        const bits = node.size === 16 ? 4 : 3;
+        addPrimitive({
+          type: "matrix",
+          addressBits: bits,
+          rowInputs: node.pins.slice(0, bits).map((p) => localNet(p)),
+          colInputs: node.pins.slice(bits, 2 * bits).map((p) => localNet(p)),
+          data: localNet(node.pins[2 * bits]),
+          plot: localNet(node.pins[2 * bits + 1]),
+          fill: localNet(node.pins[2 * bits + 2]),
+          clock: localNet(node.pins[2 * bits + 3]),
+          nodeId: node.id,
+          isRoot: graph === rootCircuit,
+        });
       } else {
         throw new Error(`Cannot elaborate node type '${node.type}'`);
       }
@@ -916,6 +947,14 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
       primitive.writeEnable = netId(primitive.writeEnable);
       primitive.clock = netId(primitive.clock);
       primitive.dataOutputs = primitive.dataOutputs.map(netId);
+    }
+    if (primitive.type === "matrix") {
+      primitive.rowInputs = primitive.rowInputs.map(netId);
+      primitive.colInputs = primitive.colInputs.map(netId);
+      primitive.data = netId(primitive.data);
+      primitive.plot = netId(primitive.plot);
+      primitive.fill = netId(primitive.fill);
+      primitive.clock = netId(primitive.clock);
     }
   }
 
@@ -1114,6 +1153,18 @@ function rebuildWasmAndDriveSwitches() {
         new Uint32Array(primitive.dataOutputs),
         primitive.initialWords
       );
+    } else if (primitive.type === "matrix") {
+      if (primitive.isRoot) matrixPrimitiveIds.set(primitive.nodeId, primitiveId);
+      sim.add_matrix(
+        primitiveId++,
+        primitive.addressBits,
+        new Uint32Array(primitive.rowInputs),
+        new Uint32Array(primitive.colInputs),
+        primitive.data,
+        primitive.plot,
+        primitive.fill,
+        primitive.clock
+      );
     } else {
       sim.add_gate(
         primitiveId++,
@@ -1272,6 +1323,27 @@ function createSevenSegmentNode(x, y) {
   const node = makeNode("sevenSegment", id, snap(x), snap(y), {}, allocNet);
   nodes.push(node);
   rebuildWasmAndDriveSwitches();
+  return node;
+}
+
+function createMatrixNode(x, y) {
+  const answer = window.prompt("Matrix size (8 or 16)", "8");
+  if (answer === null) return null;
+  const size = answer.trim() === "16" ? 16 : 8;
+  if (!["8", "16"].includes(answer.trim())) {
+    window.alert("Matrix size must be 8 or 16");
+    return null;
+  }
+  const netCount = (size === 16 ? 4 : 3) * 2 + 4;
+  if (nextNetId + netCount > MAX_NETS) {
+    window.alert("Circuit exceeds the prototype MAX_NETS limit");
+    return null;
+  }
+  const id = nextNodeId++;
+  const node = makeNode("matrix", id, snap(x), snap(y), { size }, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  statusMessage = `Created ${size} x ${size} matrix display`;
   return node;
 }
 
@@ -1988,6 +2060,7 @@ function nodeCloneProperties(node) {
       hexImage: node.hexImage,
     };
   }
+  if (node.type === "matrix") return { size: node.size };
   if (node.type === "port") {
     return { name: node.name, direction: node.direction };
   }
@@ -2794,6 +2867,8 @@ document.getElementById("btn-add-input").onclick = addGateInput;
 document.getElementById("btn-output").onclick = () => createOutputNode(560, 200);
 document.getElementById("btn-seven-segment").onclick = () =>
   createSevenSegmentNode(560, 260);
+document.getElementById("btn-matrix").onclick = () =>
+  createMatrixNode(560, 320);
 function addLibraryCircuit(type, x, y) {
   try {
     createModuleNode(type, x, y);
@@ -3078,6 +3153,7 @@ function serializeCircuitGraph(circuit) {
         saved.wordWidth = node.wordWidth;
         saved.hexImage = node.hexImage;
       }
+      if (node.type === "matrix") saved.size = node.size;
       if (["and", "or", "xor"].includes(node.type)) {
         saved.inputCount = node.pins.length - 1;
       }
@@ -3112,7 +3188,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 10,
+    version: 11,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -3180,6 +3256,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "memory",
         "output",
         "sevenSegment",
+        "matrix",
       ].includes(saved.type)
     ) {
       throw new Error(`Unsupported node type '${saved.type}'`);
@@ -3231,6 +3308,11 @@ function readCircuitGraph(graph, modulePortSpecs) {
       properties.addressWidth = saved.addressWidth;
       properties.wordWidth = saved.wordWidth;
       properties.hexImage = parsedImage.hexImage;
+    } else if (saved.type === "matrix") {
+      if (saved.size !== 8 && saved.size !== 16) {
+        throw new Error(`Matrix ${saved.id} has an invalid size`);
+      }
+      properties.size = saved.size;
     } else if (["and", "or", "xor"].includes(saved.type)) {
       if (saved.inputCount === undefined) {
         properties.inputCount = 2;
@@ -3455,7 +3537,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -3561,6 +3643,9 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
       properties.addressWidth = sourceNode.addressWidth;
       properties.wordWidth = sourceNode.wordWidth;
       properties.hexImage = sourceNode.hexImage;
+    }
+    if (sourceNode.type === "matrix") {
+      properties.size = sourceNode.size;
     }
     if (["and", "or", "xor"].includes(sourceNode.type)) {
       properties.inputCount = sourceNode.pins.length - 1;
@@ -3846,6 +3931,41 @@ function drawSevenSegment(node, states) {
   ctx.restore();
 }
 
+function drawMatrix(node) {
+  const size = node.size === 16 ? 16 : 8;
+  const left = 48;
+  const top = 20;
+  const displaySize = size * GRID;
+
+  ctx.fillStyle = "#0b1017";
+  ctx.fillRect(left, top, displaySize, displaySize);
+  ctx.strokeStyle = "#273449";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(left, top, displaySize, displaySize);
+
+  let pixels = null;
+  const id = matrixPrimitiveIds.get(node.id);
+  if (id !== undefined && !editingModuleName) {
+    const ptr = sim.matrix_pixels_ptr(id);
+    if (ptr) pixels = new Uint8Array(wasm.memory.buffer, ptr, size * size);
+  }
+
+  for (let row = 0; row < size; row++) {
+    for (let col = 0; col < size; col++) {
+      ctx.beginPath();
+      ctx.arc(
+        left + col * GRID + GRID / 2,
+        top + row * GRID + GRID / 2,
+        GRID * 0.32,
+        0,
+        Math.PI * 2
+      );
+      ctx.fillStyle = pixels && pixels[row * size + col] ? "#f0cf65" : "#493f25";
+      ctx.fill();
+    }
+  }
+}
+
 function getConnectionDiagnostics() {
   const driversByNet = new Map();
   for (const node of nodes) {
@@ -4072,6 +4192,8 @@ function render(nowMs = performance.now()) {
       ctx.stroke();
     } else if (node.type === "sevenSegment") {
       drawSevenSegment(node, states);
+    } else if (node.type === "matrix") {
+      drawMatrix(node, states);
     }
     ctx.restore();
 

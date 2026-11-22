@@ -222,4 +222,42 @@ impl WasmCircuitSim {
         self.sync_state_view();
         processed
     }
+
+    pub fn add_matrix(
+        &mut self,
+        id: u32,
+        address_bits: u8,
+        row_nets: &[u32],
+        col_nets: &[u32],
+        data_net: u32,
+        plot_net: u32,
+        fill_net: u32,
+        clock_net: u32,
+    ) -> Result<(), JsValue> {
+        if !(1..=4).contains(&address_bits)
+            || row_nets.len() != address_bits as usize
+            || col_nets.len() != address_bits as usize
+        {
+            return Err(JsValue::from_str("Invalid matrix dimensions or pin counts"));
+        }
+        let all = row_nets.iter().chain(col_nets).copied()
+            .chain([data_net, plot_net, fill_net, clock_net]);
+        if all.into_iter().any(|n| n as usize >= self.sim.nets.len()) {
+            return Err(JsValue::from_str("Matrix pin references an invalid net"));
+        }
+        self.sim.primitives.push(Primitive::new_matrix(
+            id, address_bits, row_nets, col_nets, data_net, plot_net, fill_net, clock_net,
+        ));
+        self.rebuild_subscribers();
+        Ok(())
+    }
+    
+    /// Pointer to a matrix's pixel bytes (row-major, 0/1), or null if `id` isn't a matrix.
+    pub fn matrix_pixels_ptr(&self, id: u32) -> *const u8 {
+        self.sim
+            .primitives
+            .get(id as usize)
+            .filter(|p| matches!(p.kind, PrimitiveKind::Matrix { .. }))
+            .map_or(std::ptr::null(), |p| p.matrix_pixels.as_ptr())
+    }
 }

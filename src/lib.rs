@@ -197,6 +197,10 @@ pub enum PrimitiveKind {
         current_val: Logic,
         enabled: bool,
     },
+    /// Pixel matrix: inputs = rows, cols, D, PLOT, FILL, CLK. Writes on rising CLK.
+    Matrix {
+        address_bits: u8,
+    },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -215,6 +219,7 @@ pub struct Primitive {
     pub kind: PrimitiveKind,
     memory_words: Vec<u64>,
     memory_prev_clk: Logic,
+    matrix_pixels: Vec<u8>,
 }
 
 impl Primitive {
@@ -227,6 +232,7 @@ impl Primitive {
             kind,
             memory_words: Vec::new(),
             memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
         }
     }
 
@@ -255,6 +261,7 @@ impl Primitive {
             },
             memory_words: Vec::new(),
             memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
         }
     }
 
@@ -280,6 +287,7 @@ impl Primitive {
             },
             memory_words: Vec::new(),
             memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
         }
     }
 
@@ -315,6 +323,34 @@ impl Primitive {
             },
             memory_words: words,
             memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
+        }
+    }
+
+    pub fn new_matrix(
+        id: u32,
+        address_bits: u8,
+        row_nets: &[u32],
+        col_nets: &[u32],
+        data_net: u32,
+        plot_net: u32,
+        fill_net: u32,
+        clock_net: u32,
+    ) -> Self {
+        let size = 1usize << address_bits;
+        let mut inputs = Vec::with_capacity(row_nets.len() + col_nets.len() + 4);
+        inputs.extend_from_slice(row_nets);
+        inputs.extend_from_slice(col_nets);
+        inputs.extend_from_slice(&[data_net, plot_net, fill_net, clock_net]);
+        Self {
+            id,
+            delay: 0,
+            inputs,
+            outputs: Vec::new(),
+            kind: PrimitiveKind::Matrix { address_bits },
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
+            matrix_pixels: vec![0; size * size],
         }
     }
 
@@ -331,6 +367,7 @@ impl Primitive {
             },
             memory_words: Vec::new(),
             memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
         }
     }
 
@@ -462,6 +499,36 @@ impl Primitive {
                 });
             }
             PrimitiveKind::Clock { .. } => {}
+            PrimitiveKind::Matrix { address_bits } => {
+                let bits = *address_bits as usize;
+                let size = 1usize << bits;
+                let row = decode_bits(&input_states[..bits]);
+                let col = decode_bits(&input_states[bits..2 * bits]);
+                let data = input_states[2 * bits];
+                let plot = input_states[2 * bits + 1];
+                let fill = input_states[2 * bits + 2];
+                let clock = input_states[2 * bits + 3];
+
+                let rising = self.memory_prev_clk == Logic::Zero && clock == Logic::One;
+                self.memory_prev_clk = clock;
+
+                if rising {
+                    let value = match data {
+                        Logic::Zero => Some(0u8),
+                        Logic::One => Some(1u8),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        if fill == Logic::One {
+                            self.matrix_pixels.fill(value); // FILL beats PLOT
+                        } else if plot == Logic::One {
+                            if let (Some(r), Some(c)) = (row, col) {
+                                self.matrix_pixels[r * size + c] = value;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some(values) = memory_output {
             for (&net_id, val) in self.outputs.iter().zip(values) {
@@ -502,6 +569,14 @@ fn fold_inputs(input_states: &[Logic], operation: fn(Logic, Logic) -> Logic) -> 
         return Logic::X;
     };
     rest.iter().copied().fold(first, operation)
+}
+
+fn decode_bits(states: &[Logic]) -> Option<usize> {
+    states.iter().enumerate().try_fold(0usize, |value, (bit, state)| match state {
+        Logic::Zero => Some(value),
+        Logic::One => Some(value | (1usize << bit)),
+        Logic::X | Logic::Z => None,
+    })
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1049,6 +1124,7 @@ impl CircuitBuilder {
             PrimitiveKind::Dff { .. }
             | PrimitiveKind::Jkff { .. }
             | PrimitiveKind::Memory { .. }
+            | PrimitiveKind::Matrix { .. }
             | PrimitiveKind::Clock { .. } => {
                 return Err(BuildError::InvalidGateKind);
             }
@@ -1708,5 +1784,22 @@ mod tests {
             })
         );
         assert!(builder.module_instances().is_empty());
+    }
+
+    #[test]
+    fn matrix_plots_and_fills_on_rising_edge() {
+        // Nets: 0 = row0, 1 = col0, 2 = D, 3 = PLOT, 4 = FILL, 5 = CLK (1-bit address -> 2x2)
+        let m = Primitive::new_matrix(0, 1, &[0], &[1], 2, 3, 4, 5);
+        let mut sim = CircuitSim::new(6, vec![m]);
+        for (drv, net, v) in [
+            (10, 0, Logic::One), (11, 1, Logic::Zero), (12, 2, Logic::One),
+            (13, 3, Logic::One), (14, 4, Logic::Zero), (15, 5, Logic::Zero),
+        ] {
+            sim.schedule_drive(0, drv, net, v);
+        }
+        sim.run_until(0, 100);
+        sim.schedule_drive(1, 15, 5, Logic::One);
+        sim.run_until(1, 100);
+        assert_eq!(sim.primitives[0].matrix_pixels, vec![0, 0, 1, 0]); // row 1, col 0
     }
 }
