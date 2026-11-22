@@ -423,6 +423,8 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       pins: pinNames.map(([name, label], i) => pin(name, "in", 0, offsets[i], label)),
     };
   }
+  throw new Error(`Unsupported node type '${type}'`);
+}
 
 function makeNode(type, id, x, y, properties, allocateNet) {
   const node = makeNodeBase(type, id, x, y, properties, allocateNet);
