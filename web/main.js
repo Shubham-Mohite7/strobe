@@ -102,7 +102,7 @@ resizeCanvas();
 // ---------------------------------------------------------------------------
 // Camera & Coordinate Transform
 // ---------------------------------------------------------------------------
-const camera = { x: 80, y: 80, zoom: 1 };
+const camera = { x: 300, y: 80, zoom: 1 };
 
 function screenToWorld(sx, sy) {
   return {
@@ -712,7 +712,7 @@ function activateCircuit(circuit, moduleName = null) {
   wires = circuit.wires;
   nextNodeId = circuit.nextNodeId || 1;
   editingModuleName = moduleName;
-  Object.assign(camera, circuit.viewport ?? { x: 80, y: 80, zoom: 1 });
+  Object.assign(camera, circuit.viewport ?? { x: 300, y: 80, zoom: 1 });
   selectedWireIndices.clear();
   clearNodeSelection();
   interaction.mode = "idle";
