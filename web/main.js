@@ -2945,6 +2945,19 @@ document.getElementById("btn-play").onclick = (e) => {
   e.target.textContent = running ? "Pause" : "Play";
 };
 
+const helpButton = document.getElementById("btn-help");
+const helpPanel = document.getElementById("help-panel");
+function setHelpOpen(open) {
+  helpPanel.hidden = !open;
+  helpButton.setAttribute("aria-expanded", String(open));
+}
+helpButton.onclick = () => setHelpOpen(helpPanel.hidden);
+window.addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLElement && e.target.matches("input, select, textarea")) return;
+  if (e.key === "?") setHelpOpen(helpPanel.hidden);
+  else if (e.key === "Escape" && !helpPanel.hidden) setHelpOpen(false);
+});
+
 // Starter circuit: two switches into an AND gate
 const s1 = createSwitchNode(80, 90);
 const s2 = createSwitchNode(80, 160);
@@ -4345,22 +4358,23 @@ function render(nowMs = performance.now()) {
     ctx.fill();
   }
 
-  document.getElementById("btn-delete").disabled =
-    selectedWireIndices.size === 0 && selectedNodeIds.size === 0;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
-  document.getElementById("btn-edit-memory").disabled =
+  const hasSelection = selectedWireIndices.size > 0 || selectedNodeIds.size > 0;
+  document.getElementById("btn-delete").hidden = !hasSelection;
+  document.getElementById("btn-edit-memory").hidden =
     !selectedNode || selectedNode.type !== "memory";
-  document.getElementById("btn-rotate-ccw").disabled = !selectedNode;
-  document.getElementById("btn-rotate-cw").disabled = !selectedNode;
-  document.getElementById("btn-add-input").disabled =
+  document.getElementById("btn-rotate-ccw").hidden = !selectedNode;
+  document.getElementById("btn-rotate-cw").hidden = !selectedNode;
+  document.getElementById("btn-add-input").hidden =
     !selectedNode || !["and", "or", "xor"].includes(selectedNode.type);
-  document.getElementById("btn-bundle").disabled = selectedWireIndices.size < 2;
-  document.getElementById("btn-unbundle").disabled =
+  document.getElementById("btn-bundle").hidden = selectedWireIndices.size < 2;
+  document.getElementById("btn-unbundle").hidden =
     ![...selectedWireIndices].some((index) => wires[index]?.bundleId !== undefined);
+  
   const context = editingModuleName
     ? `Editing module ${editingModuleName}`
     : `${running ? "Running" : "Paused"}`;
-  hud.textContent = `t=${sim.now()} · ${context} · ${connectionDiagnostics.length} connection error${connectionDiagnostics.length === 1 ? "" : "s"} · Shift-click components to multi-select · Ctrl/Cmd+C and V to copy/paste · Ctrl/Cmd+D duplicate · R/Shift+R rotate · Click switch to toggle · Wire tool (W) draws grid wires · Parallel tool (P) branches between wires · Double-click wire for orthogonal bend (45° mode off) · 45° routing click-adds 45°/90° legs · Drag cyan handles to reshape · Drag yellow endpoints to move/snap to pins · Delete selection${statusMessage ? ` · ${statusMessage}` : ""}`;
+  hud.textContent = `t=${sim.now()} · ${context} · ${connectionDiagnostics.length} connection error${connectionDiagnostics.length === 1 ? "" : "s"}${statusMessage ? ` · ${statusMessage}` : ""}`;
   requestAnimationFrame(render);
 }
 

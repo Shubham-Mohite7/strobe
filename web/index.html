@@ -194,6 +194,46 @@
         font-variant-numeric: tabular-nums;
       }
 
+      #btn-help {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border-color: var(--line);
+        border-radius: 50%;
+        color: var(--text-dim);
+      }
+      #btn-help[aria-expanded="true"] {
+        color: var(--gold-bright);
+        border-color: var(--gold-dim);
+      }
+      #help-panel {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        z-index: 10;
+        width: min(340px, calc(100vw - 32px));
+        max-height: min(60vh, 460px);
+        overflow: auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 12px 14px;
+        backdrop-filter: blur(12px);
+        font-size: 12px;
+        color: var(--text-dim);
+      }
+      #help-panel[hidden] { display: none; }
+      #help-panel strong { color: var(--text); }
+      #help-panel dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 4px 12px;
+        margin: 8px 0 14px;
+      }
+      #help-panel dt { color: var(--gold-bright); font-family: monospace; }
+      #help-panel dd { margin: 0; }
+      #help-panel ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.5; }
+
       /* ---------- Diagnostics ---------- */
       #diagnostics {
         position: fixed;
@@ -323,13 +363,13 @@
         <button id="btn-wire" title="Toggle grid-snapped wire drawing mode" aria-pressed="false">Wire tool</button>
         <button id="btn-parallel" title="Draw a branch between existing wires" aria-pressed="false">Parallel</button>
         <button id="btn-wire-45" title="Draw wires with 45° and 90° segments; click bends, click a pin to connect, Enter or double-click to finish" aria-pressed="false">45° routing</button>
-        <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" disabled>Rotate ↶</button>
-        <button id="btn-rotate-cw" title="Rotate the selected component clockwise" disabled>Rotate ↷</button>
-        <button id="btn-add-input" title="Add an input to the selected AND, OR, or XOR gate" disabled>+ input</button>
-        <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" disabled>Edit RAM</button>
-        <button id="btn-bundle" title="Group two or more selected wires as a visual bus" disabled>Bundle wires</button>
-        <button id="btn-unbundle" title="Remove visual bus grouping from selected wires" disabled>Unbundle</button>
-        <button id="btn-delete" title="Delete the selected wires or component" disabled>Delete selected</button>
+        <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" hidden>Rotate ↶</button>
+        <button id="btn-rotate-cw" title="Rotate the selected component clockwise" hidden>Rotate ↷</button>
+        <button id="btn-add-input" title="Add an input to the selected AND, OR, or XOR gate" hidden>+ input</button>
+        <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" hidden>Edit RAM</button>
+        <button id="btn-bundle" title="Group two or more selected wires as a visual bus" hidden>Bundle wires</button>
+        <button id="btn-unbundle" title="Remove visual bus grouping from selected wires" hidden>Unbundle</button>
+        <button id="btn-delete" title="Delete the selected wires or component" hidden>Delete selected</button>
       </div>
       <div class="control-group" aria-label="Circuit files">
         <button id="btn-export" title="Export the circuit to a JSON file">Export</button>
@@ -337,7 +377,30 @@
         <input id="file-import" type="file" accept=".json,application/json" hidden />
       </div>
       <span id="hud"></span>
+      <button id="btn-help" title="Show shortcuts and tips (?)" aria-expanded="false" aria-controls="help-panel">?</button>
     </div>
+
+    <section id="help-panel" aria-label="Shortcuts and tips" hidden>
+      <strong>Shortcuts</strong>
+      <dl>
+        <dt>W</dt><dd>Wire tool</dd>
+        <dt>P</dt><dd>Parallel tool (branch between wires)</dd>
+        <dt>R / Shift+R</dt><dd>Rotate selected component</dd>
+        <dt>Ctrl/Cmd+C, V</dt><dd>Copy / paste</dd>
+        <dt>Ctrl/Cmd+D</dt><dd>Duplicate</dd>
+        <dt>Shift-click</dt><dd>Multi-select components</dd>
+        <dt>Delete</dt><dd>Delete selection</dd>
+        <dt>Esc</dt><dd>Cancel wiring / close tools</dd>
+      </dl>
+      <strong>Tips</strong>
+      <ul>
+        <li>Click a switch to toggle it.</li>
+        <li>Double-click a wire to add an orthogonal bend (45° mode off).</li>
+        <li>45° routing: click to add bends, click a pin to connect, Enter or double-click to finish.</li>
+        <li>Drag cyan handles to reshape a wire.</li>
+        <li>Drag yellow endpoints to move them or snap to pins.</li>
+      </ul>
+    </section>
 
     <section id="diagnostics" aria-label="Connection diagnostics" aria-live="polite">
       <div id="diagnostics-summary">No connection errors</div>
