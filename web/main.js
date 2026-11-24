@@ -423,6 +423,18 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       pins: pinNames.map(([name, label], i) => pin(name, "in", 0, offsets[i], label)),
     };
   }
+  if (type === "triBuf") {
+    return {
+      id, type, x, y,
+      w: 80,
+      h: 80,
+      pins: [
+        pin("data", "in", 0, 20, "D"),
+        pin("en", "in", 0, 60, "EN"),
+        pin("out", "out", 80, 40, "Y"),
+      ],
+    };
+  }
   throw new Error(`Unsupported node type '${type}'`);
 }
 
@@ -835,6 +847,8 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "not") {
         addPrimitive({ kind: 0, inputs: [net(0)], outputs: [net(1)], delay: 1n });
+      } else if (node.type === "triBuf") {
+          addPrimitive({ kind: 7, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
       } else if (node.type === "halfAdder") {
         addPrimitive({ kind: 3, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
         addPrimitive({ kind: 1, inputs: [net(0), net(1)], outputs: [net(3)], delay: 1n });
@@ -2859,6 +2873,7 @@ canvas.addEventListener(
 // ---------------------------------------------------------------------------
 // Toolbar Actions
 // ---------------------------------------------------------------------------
+document.getElementById("btn-tribuf").onclick = () => createGateNode("triBuf", 260, 430);
 document.getElementById("btn-switch").onclick = () => createSwitchNode(120, 120);
 document.getElementById("btn-power").onclick = () => createPowerNode(120, 120);
 document.getElementById("btn-and").onclick = () => createGateNode("and", 260, 110);
@@ -3250,6 +3265,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "xor",
         "halfAdder",
         "mux2",
+        "triBuf",
         "port",
         "moduleInstance",
         "clock",
@@ -4213,6 +4229,7 @@ function render(nowMs = performance.now()) {
       node.type === "halfAdder" ||
       node.type === "mux2" ||
       node.type === "moduleInstance" ||
+      node.type === "triBuf" ||
       node.type === "memory"
     ) {
       ctx.font = "bold 10px monospace";
@@ -4224,7 +4241,8 @@ function render(nowMs = performance.now()) {
             ? "MUX 2:1"
             : node.type === "memory"
               ? `RAM ${2 ** node.addressWidth} x ${node.wordWidth}`
-              : node.moduleName,
+              : node.type === "triBuf" ? "TRI-BUF"
+                : node.moduleName,
         node.x + node.w / 2,
         node.y + node.h / 2 + 4
       );
