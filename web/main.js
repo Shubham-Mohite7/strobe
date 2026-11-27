@@ -25,6 +25,11 @@ const STATE_ONE = 1;
 const STATE_X = 2;
 const STATE_Z = 3;
 
+const MAX_NOTES = 512;
+const NOTE_MAX_CHARS = 2000;
+const NOTE_PAD = 8;
+const NOTE_LINE = 15;
+
 const STATE_COLORS = {
   [STATE_ZERO]: "#475569",
   [STATE_ONE]: "#22c55e",
@@ -63,6 +68,131 @@ const SEVEN_SEGMENT_LINES = {
 function snap(v) {
   return Math.round(v / GRID) * GRID;
 }
+
+function wrapNoteText(text, maxWidth) {
+  ctx.font = "12px Inter, system-ui, sans-serif";
+  const lines = [];
+  for (const paragraph of text.split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(" ")) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (line && ctx.measureText(candidate).width > maxWidth) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+function layoutNote(note) {
+  const lines = wrapNoteText(note.text, note.w - NOTE_PAD * 2);
+  note.h = Math.max(40, lines.length * NOTE_LINE + NOTE_PAD * 2);
+  return lines;
+}
+
+function drawNotes() {
+  for (const note of notes) {
+    const lines = layoutNote(note);
+    const selected = note.id === selectedNoteId;
+
+    ctx.beginPath();
+    ctx.roundRect(note.x, note.y, note.w, note.h, 4);
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fill();
+    ctx.strokeStyle = selected ? "#f0cf65" : "#8a7326";
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(note.x, note.y, note.w, note.h, 4);
+    ctx.clip();
+
+    // gold accent bar on the left edge
+    ctx.fillStyle = selected ? "#f0cf65" : "#d4af37";
+    ctx.fillRect(note.x, note.y, 3, note.h);
+
+    ctx.fillStyle = "#e8e2d0";
+    ctx.font = "12px Inter, system-ui, sans-serif";
+    ctx.textBaseline = "top";
+    lines.forEach((line, i) => {
+      ctx.fillText(line, note.x + NOTE_PAD + 2, note.y + NOTE_PAD + i * NOTE_LINE);
+    });
+    ctx.restore();
+  }
+}
+
+function hitTestNote(wx, wy) {
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const n = notes[i];
+    if (wx >= n.x && wx <= n.x + n.w && wy >= n.y && wy <= n.y + n.h) return n;
+  }
+  return null;
+}
+
+// --- Edit dialog (built in JS so you don't need more HTML) ---
+let editingNoteId = null;
+const noteDialog = document.createElement("dialog");
+noteDialog.id = "note-dialog";
+noteDialog.setAttribute("aria-labelledby", "note-dialog-title");
+noteDialog.innerHTML = `
+  <div class="note-form">
+    <strong id="note-dialog-title">Edit note</strong>
+    <textarea id="note-text" rows="8" maxlength="${NOTE_MAX_CHARS}" spellcheck="false"></textarea>
+    <div class="note-actions">
+      <button type="button" id="note-cancel">Cancel</button>
+      <button type="button" id="note-save">Save</button>
+    </div>
+  </div>`;
+document.body.append(noteDialog);
+const noteTextArea = noteDialog.querySelector("#note-text");
+
+function openNoteDialog(note) {
+  editingNoteId = note.id;
+  noteTextArea.value = note.text;
+  noteDialog.showModal();
+  noteTextArea.focus();
+  noteTextArea.select();
+}
+
+function closeNoteDialog() {
+  noteDialog.close();
+  editingNoteId = null;
+}
+
+noteDialog.querySelector("#note-cancel").onclick = closeNoteDialog;
+noteDialog.querySelector("#note-save").onclick = () => {
+  const note = notes.find((n) => n.id === editingNoteId);
+  if (note) note.text = noteTextArea.value.slice(0, NOTE_MAX_CHARS);
+  closeNoteDialog();
+};
+
+function createNote() {
+  if (notes.length >= MAX_NOTES) {
+    window.alert(`A circuit cannot contain more than ${MAX_NOTES} notes`);
+    return;
+  }
+  const center = screenToWorld(canvas.width / 2, canvas.height / 2);
+  const note = {
+    id: nextNoteId++,
+    x: snap(center.x),
+    y: snap(center.y),
+    w: 200,
+    h: 40,
+    text: "New note",
+  };
+  notes.push(note);
+  selectedWireIndices.clear();
+  clearNodeSelection();
+  selectedNoteId = note.id;
+  openNoteDialog(note);
+}
+
+document.getElementById("btn-note")?.addEventListener("click", createNote);
 
 function gridHeightForPinCount(pinCount, minimumHeight = 80) {
   const requiredHeight = Math.max(minimumHeight, (pinCount + 1) * GRID);
@@ -127,12 +257,15 @@ let nextNodeId = 1;
 let running = true;
 let statusMessage = "";
 
-const rootCircuit = { name: "top", nodes: [], wires: [], nextNodeId: 1, viewport: { ...camera } };
+const rootCircuit = { name: "top", nodes: [], wires: [], notes: [], nextNodeId: 1, nextNoteId: 1, viewport: { ...camera } };
 const modules = new Map();
 let activeCircuit = rootCircuit;
 let editingModuleName = null;
 let nodes = rootCircuit.nodes;
 let wires = rootCircuit.wires;
+let notes = rootCircuit.notes;
+let nextNoteId = 1;
+let selectedNoteId = null;
 
 function allocNet() {
   if (nextNetId >= MAX_NETS) {
@@ -698,6 +831,7 @@ function validIdentifier(name) {
 
 function storeActiveCircuitState() {
   activeCircuit.nextNodeId = nextNodeId;
+  activeCircuit.nextNoteId = nextNoteId;
   activeCircuit.viewport = { ...camera };
 }
 
@@ -730,6 +864,11 @@ function activateCircuit(circuit, moduleName = null) {
   activeCircuit = circuit;
   nodes = circuit.nodes;
   wires = circuit.wires;
+  circuit.notes ??= [];
+  notes = circuit.notes;
+  nextNoteId = circuit.nextNoteId || 1;
+  selectedNoteId = null;
+  interaction.dragNote = null;
   nextNodeId = circuit.nextNodeId || 1;
   editingModuleName = moduleName;
   Object.assign(camera, circuit.viewport ?? { x: 300, y: 80, zoom: 1 });
@@ -1108,7 +1247,7 @@ function createReusableModule() {
     window.alert(`Module '${name}' already exists`);
     return;
   }
-  const module = { name, nodes: [], wires: [], nextNodeId: 1 };
+  const module = { name, nodes: [], wires: [], notes: [], nextNodeId: 1, nextNoteId: 1 };
   modules.set(name, module);
   activateCircuit(module, name);
   document.getElementById("sel-module").value = name;
@@ -2058,6 +2197,13 @@ function hitTestWire(wx, wy, threshold = 7) {
 }
 
 function deleteSelected() {
+  if (selectedNoteId !== null) {
+    notes = notes.filter((note) => note.id !== selectedNoteId);
+    activeCircuit.notes = notes;
+    selectedNoteId = null;
+    return;
+  }
+
   if (selectedWireIndices.size > 0) {
     wires = wires.filter((_, index) => !selectedWireIndices.has(index));
     activeCircuit.wires = wires;
@@ -2226,6 +2372,7 @@ function pasteCopiedSelection() {
 }
 
 function selectNode(id) {
+  selectedNoteId = null;
   selectedNodeIds.clear();
   selectedNodeIds.add(id);
   selectedNodeId = id;
@@ -2349,6 +2496,11 @@ window.addEventListener("keydown", (e) => {
   }
   if (!commandKey && e.key.toLowerCase() === "p") {
     setParallelToolEnabled(!parallelToolEnabled);
+    e.preventDefault();
+    return;
+  }
+  if (!commandKey && e.key.toLowerCase() === "n") {
+    createNote();
     e.preventDefault();
     return;
   }
@@ -2590,6 +2742,20 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
 
+    // ...after the `if (wireHit) { ... return; }` block:
+
+  const noteHit = hitTestNote(world.x, world.y);
+  if (noteHit) {
+    selectedNoteId = noteHit.id;
+    selectedWireIndices.clear();
+    clearNodeSelection();
+    interaction.mode = "noteDragging";
+    interaction.dragNote = noteHit;
+    interaction.dragOffset = { x: world.x - noteHit.x, y: world.y - noteHit.y };
+    return;
+  }
+
+  selectedNoteId = null;
   selectedWireIndices.clear();
   clearNodeSelection();
   interaction.mode = "panning";
@@ -2664,6 +2830,9 @@ canvas.addEventListener("pointermove", (e) => {
       { x: snap(world.x), y: snap(world.y) }
     );
     interaction.endpointMoved = true;
+  } else if (interaction.mode === "noteDragging" && interaction.dragNote) {
+    interaction.dragNote.x = snap(world.x - interaction.dragOffset.x);
+    interaction.dragNote.y = snap(world.y - interaction.dragOffset.y)
   } else if (interaction.mode === "dragging" && interaction.dragNode) {
     interaction.dragMoved = true;
     const targetX = snap(world.x - interaction.dragOffset.x);
@@ -2684,6 +2853,8 @@ canvas.addEventListener("pointermove", (e) => {
 canvas.addEventListener("pointerup", (e) => {
   const { sx, sy } = getCanvasPointer(e);
   const world = screenToWorld(sx, sy);
+
+    interaction.dragNote = null;
 
   if (
     wire45DegreeBendsEnabled &&
@@ -2849,6 +3020,7 @@ canvas.addEventListener("pointerup", (e) => {
 });
 
 canvas.addEventListener("pointercancel", () => {
+  interaction.dragNote = null;
   interaction.mode = "idle";
   interaction.dragNode = null;
   interaction.dragNodePositions = [];
@@ -2864,6 +3036,16 @@ canvas.addEventListener("pointercancel", () => {
 });
 
 canvas.addEventListener("dblclick", (e) => {
+
+  const pointer = getCanvasPointer(e);
+  const noteWorld = screenToWorld(pointer.sx, pointer.sy);
+  const noteUnderPointer = hitTestNote(noteWorld.x, noteWorld.y);
+  if (noteUnderPointer && !hitTestWire(noteWorld.x, noteWorld.y)) {
+    selectedNoteId = noteUnderPointer.id;
+    openNoteDialog(noteUnderPointer);
+    return;
+  }
+
   if (wire45DegreeBendsEnabled) {
     if (wireDrawingDraft) {
       const { sx, sy } = getCanvasPointer(e);
@@ -3228,6 +3410,7 @@ function serializeCircuitGraph(circuit) {
       if (node.type === "moduleInstance") saved.moduleName = node.moduleName;
       return saved;
     }),
+    notes: (circuit.notes ?? []).map(({ id, x, y, w, text }) => ({ id, x, y, w, text })),
     wires: circuit.wires.map((wire) => ({
       ...(wire.fromPin
         ? { fromPin: wire.fromPin.id }
@@ -3252,7 +3435,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 11,
+    version: 12,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -3592,10 +3775,45 @@ function readCircuitGraph(graph, modulePortSpecs) {
     if (size < 2) throw new Error(`Bus bundle ${bundleId} must contain at least two wires`);
   }
 
+  const stagedNotes = [];
+  let maxNoteId = 0;
+  if (graph.notes !== undefined) {
+    if (!Array.isArray(graph.notes) || graph.notes.length > MAX_NOTES) {
+      throw new Error(`Circuit must contain no more than ${MAX_NOTES} notes`);
+    }
+    const noteIds = new Set();
+    for (const saved of graph.notes) {
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+        throw new Error("Each note must be an object");
+      }
+      if (!Number.isSafeInteger(saved.id) || saved.id <= 0 || noteIds.has(saved.id)) {
+        throw new Error("Note IDs must be unique positive integers");
+      }
+      noteIds.add(saved.id);
+      if (
+        !Number.isFinite(saved.x) || !Number.isFinite(saved.y) ||
+        Math.abs(saved.x) > 10_000_000 || Math.abs(saved.y) > 10_000_000
+      ) {
+        throw new Error(`Note ${saved.id} has invalid coordinates`);
+      }
+      const w = saved.w ?? 200;
+      if (!Number.isFinite(w) || w < 80 || w > 800) {
+        throw new Error(`Note ${saved.id} has an invalid width`);
+      }
+      if (typeof saved.text !== "string" || saved.text.length > NOTE_MAX_CHARS) {
+        throw new Error(`Note ${saved.id} has invalid text`);
+      }
+      stagedNotes.push({ id: saved.id, x: snap(saved.x), y: snap(saved.y), w, h: 40, text: saved.text });
+      maxNoteId = Math.max(maxNoteId, saved.id);
+    }
+  }
+
   return {
     nodes: stagedNodes,
     wires: stagedWires,
+    notes: stagedNotes,
     nextNodeId: Math.max(0, ...nodeIds) + 1,
+    nextNoteId: maxNoteId + 1,
   };
 }
 
@@ -3603,7 +3821,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -3688,6 +3906,7 @@ function readCircuitProject(data) {
   flattenCircuitGraph(top, parsedModules);
   return { top, modules: parsedModules, viewport };
 }
+
 
 function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 0) {
   const clonedNodes = [];
@@ -3784,7 +4003,9 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
   return {
     nodes: clonedNodes,
     wires: clonedWires,
+    notes: (source.notes ?? []).map((note) => ({ ...note, x: note.x + offsetX })),
     nextNodeId: Math.max(0, ...clonedNodes.map((node) => node.id)) + 1,
+    nextNoteId: source.nextNoteId ?? 1,
   };
 }
 
@@ -3800,6 +4021,9 @@ function appendCircuitProject(project) {
   }
   if (modules.size + project.modules.size > MAX_MODULES) {
     throw new Error(`The workspace cannot contain more than ${MAX_MODULES} modules`);
+  }
+  if (rootCircuit.notes.length + project.top.notes.length > MAX_NOTES) {
+    throw new Error(`The workspace cannot contain more than ${MAX_NOTES} notes`);
   }
 
   const moduleNames = new Map();
@@ -3877,6 +4101,11 @@ function appendCircuitProject(project) {
 
   for (const [name, module] of stagedModules) modules.set(name, module);
   rootCircuit.nodes.push(...stagedTop.nodes);
+  let importedNoteId = rootCircuit.nextNoteId || 1;
+  for (const note of stagedTop.notes) note.id = importedNoteId++;
+  rootCircuit.notes.push(...stagedTop.notes);
+  rootCircuit.nextNoteId = importedNoteId;
+  nextNoteId = importedNoteId;
   rootCircuit.wires.push(...stagedTop.wires);
   rootCircuit.nextNodeId = importedNodeId;
   applyNetAssignments(rootCircuit.wires, assignments);
@@ -4147,6 +4376,8 @@ function render(nowMs = performance.now()) {
     }
   }
 
+  drawNotes();
+
   // Wires colored by live Wasm net state
   const bundleLabels = new Map();
   for (let i = 0; i < wires.length; i++) {
@@ -4396,7 +4627,7 @@ function render(nowMs = performance.now()) {
   }
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
-  const hasSelection = selectedWireIndices.size > 0 || selectedNodeIds.size > 0;
+  const hasSelection = selectedWireIndices.size > 0 || selectedNodeIds.size > 0 || selectedNoteId !== null;
   document.getElementById("btn-delete").hidden = !hasSelection;
   document.getElementById("btn-edit-memory").hidden =
     !selectedNode || selectedNode.type !== "memory";
