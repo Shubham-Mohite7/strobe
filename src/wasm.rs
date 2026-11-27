@@ -76,6 +76,13 @@ impl WasmCircuitSim {
         self.rebuild_subscribers();
     }
 
+    pub fn add_dlatch(&mut self, id: u32, delay: u64, d: u32, en: u32, q: u32) 
+    {
+        let prim = Primitive::new_dlatch(id, delay, d, en, q);
+        self.sim.primitives.push(prim);
+        self.rebuild_subscribers();
+    }
+
     pub fn add_jkff(
         &mut self,
         id: u32,

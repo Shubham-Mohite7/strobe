@@ -186,6 +186,8 @@ pub enum PrimitiveKind {
         q_state: Logic,
         prev_clk: Logic,
     },
+    /// Level-sensitive latch. `inputs[0]` = D, `inputs[1]` = EN (active high).
+    DLatch { q_state: Logic },
     /// Word-addressed RAM with combinational reads and rising-edge writes.
     Memory {
         address_width: u8,
@@ -259,6 +261,19 @@ impl Primitive {
                 q_state: Logic::Zero,
                 prev_clk: Logic::Zero,
             },
+            memory_words: Vec::new(),
+            memory_prev_clk: Logic::Zero,
+            matrix_pixels: Vec::new(),
+        }
+    }
+
+    pub fn new_dlatch(id: u32, delay: u64, d_net: u32, en_net: u32, q_net: u32) -> Self {
+        Self {
+            id,
+            delay,
+            inputs: vec![d_net, en_net],
+            outputs: vec![q_net],
+            kind: PrimitiveKind::DLatch { q_state: Logic::Zero },
             memory_words: Vec::new(),
             memory_prev_clk: Logic::Zero,
             matrix_pixels: Vec::new(),
@@ -427,6 +442,22 @@ impl Primitive {
                     let sampled = d.resolve_input();
                     *q_state = sampled;
                     self.push_primary_output(sampled, out);
+                }
+            }
+            PrimitiveKind::DLatch { q_state } => {
+                let d = input_states[0];
+                let en = input_states[1];
+                match en {
+                    Logic::One => {
+                        let sampled = d.resolve_input();
+                        *q_state = sampled;
+                        self.push_primary_output(sampled, out);
+                    }
+                    Logic::Zero => {} // hold: the existing driver value on Q persists
+                    Logic::X | Logic::Z => {
+                        *q_state = Logic::X;
+                        self.push_primary_output(Logic::X, out);
+                    }
                 }
             }
             PrimitiveKind::Jkff {
@@ -740,6 +771,20 @@ impl CircuitSim {
 
         for (dff_id, q_net, q_state) in dff_outputs {
             self.schedule_drive(0, dff_id, q_net, q_state);
+        }
+
+        let latch_outputs: Vec<(u32, u32, Logic)> = self
+            .primitives
+            .iter()
+            .filter_map(|p| match &p.kind {
+                PrimitiveKind::DLatch { q_state } => {
+                    p.outputs.first().copied().map(|n| (p.id, n, *q_state))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, q_net, q_state) in latch_outputs {
+            self.schedule_drive(0, id, q_net, q_state);
         }
 
         let jkff_outputs: Vec<(u32, u32, u32, Logic)> = self
@@ -1122,6 +1167,7 @@ impl CircuitBuilder {
             | PrimitiveKind::Xnor
             | PrimitiveKind::TriBuf => 2,
             PrimitiveKind::Dff { .. }
+            | PrimitiveKind::DLatch { .. }
             | PrimitiveKind::Jkff { .. }
             | PrimitiveKind::Memory { .. }
             | PrimitiveKind::Matrix { .. }
@@ -1174,6 +1220,13 @@ impl CircuitBuilder {
             rst.map(|net| net.0),
             q.0,
         ));
+        Ok(id)
+    }
+
+    pub fn add_dlatch(&mut self, delay: u64, d: NetId, en: NetId, q: NetId) -> Result<u32, BuildError> {
+        self.validate_nets([d, en, q])?;
+        let id = self.next_primitive_id()?;
+        self.primitives.push(Primitive::new_dlatch(id, delay, d.0, en.0, q.0));
         Ok(id)
     }
 
@@ -1551,6 +1604,28 @@ mod tests {
         sim.run_until(10, 100);
         assert_eq!(sim.now, 10);
         assert_eq!(sim.nets[2].state, Logic::One);
+    }
+
+    #[test]
+    fn d_latch_is_transparent_when_enabled_and_holds_when_disabled() {
+        // Nets: 0 = D, 1 = EN, 2 = Q
+        let latch = Primitive::new_dlatch(0, 1, 0, 1, 2);
+        let mut sim = CircuitSim::new(3, vec![latch]);
+        sim.start_clocks();
+        sim.schedule_drive(0, 10, 0, Logic::One);
+        sim.schedule_drive(0, 11, 1, Logic::One);
+        sim.run_until(5, 100);
+        assert_eq!(sim.nets[2].state, Logic::One);
+
+        sim.schedule_drive(0, 11, 1, Logic::Zero); // close
+        sim.run_until(10, 100);
+        sim.schedule_drive(0, 10, 0, Logic::Zero); // D changes while held
+        sim.run_until(15, 100);
+        assert_eq!(sim.nets[2].state, Logic::One);
+
+        sim.schedule_drive(0, 11, 1, Logic::One); // reopen
+        sim.run_until(20, 100);
+        assert_eq!(sim.nets[2].state, Logic::Zero);
     }
 
     #[test]

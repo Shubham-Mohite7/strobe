@@ -319,6 +319,18 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       ],
     };
   }
+
+  if (type === "dlatch") {
+    return {
+      id, type, x, y, w: 80, h: 80,
+      pins: [
+        pin("d_in", "in", 0, 20, "D"),
+        pin("en_in", "in", 0, 60, "EN"),
+        pin("q_out", "out", 80, 40, "Q"),
+      ],
+    };
+  }
+
   if (type === "jkff") {
     return {
       id,
@@ -479,6 +491,14 @@ function rotateSelectedNode(degrees) {
   setNodeRotation(node, node.rotation + degrees);
   updateWireRoutesForNodeChange(node, previousPinPositions);
   statusMessage = `Rotated ${node.type} ${node.rotation}°`;
+}
+
+function createDlatchNode(x, y) {
+  const id = nextNodeId++;
+  const node = makeNode("dlatch", id, snap(x), snap(y), {}, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
 }
 
 function createSwitchNode(x, y) {
@@ -878,6 +898,13 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
           risingEdge: node.risingEdge,
           delay: node.delay,
         });
+      } else if (node.type === "dlatch") {
+        addPrimitive({
+          type: "dlatch",
+          inputs: [net(0), net(1)],
+          output: net(2),
+          delay: 1n,
+        });
       } else if (node.type === "jkff") {
         addPrimitive({
           type: "jkff",
@@ -1145,6 +1172,12 @@ function rebuildWasmAndDriveSwitches() {
         primitive.inputs[1],
         primitive.output
       );
+    } else if (primitive.type === "dlatch") {
+      sim.add_dlatch(primitiveId++, 
+        primitive.delay, 
+        primitive.inputs[0], 
+        primitive.inputs[1], 
+        primitive.output);
     } else if (primitive.type === "jkff") {
       sim.add_jkff(
         primitiveId++,
@@ -2919,6 +2952,7 @@ document.getElementById("btn-add-module").onclick = () => {
 };
 document.getElementById("btn-clock").onclick = () => createClockNode(260, 290);
 document.getElementById("btn-dff").onclick = () => createDffNode(400, 200);
+document.getElementById("btn-dlatch").onclick = () => createDlatchNode(400, 200);
 document.getElementById("btn-jkff").onclick = () => createJkffNode(400, 200);
 document.getElementById("btn-export").onclick = () => {
   try {
@@ -3283,6 +3317,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "moduleInstance",
         "clock",
         "dff",
+        "dlatch",
         "jkff",
         "memory",
         "output",
@@ -4243,6 +4278,7 @@ function render(nowMs = performance.now()) {
       node.type === "mux2" ||
       node.type === "moduleInstance" ||
       node.type === "triBuf" ||
+      node.type === "dlatch" ||
       node.type === "memory"
     ) {
       ctx.font = "bold 10px monospace";
@@ -4255,7 +4291,8 @@ function render(nowMs = performance.now()) {
             : node.type === "memory"
               ? `RAM ${2 ** node.addressWidth} x ${node.wordWidth}`
               : node.type === "triBuf" ? "TRI-BUF"
-                : node.moduleName,
+                :node.type === "dlatch" ? "D LATCH"
+                  : node.moduleName,
         node.x + node.w / 2,
         node.y + node.h / 2 + 4
       );
