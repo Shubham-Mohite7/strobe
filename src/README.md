@@ -1,0 +1,196 @@
+# Strobe
+
+Strobe is a browser-based digital logic simulator. You draw circuits on a grid-snapped canvas, and a Rust simulation core compiled to WebAssembly runs them. It supports reusable hierarchical modules, a startup-loaded standard library, JSON save and load, and export to Verilog.
+
+## Features
+
+- 4-state logic (0, 1, X, Z) with multi-driver net resolution, so bus contention shows up as X and tri-state buses work.
+- Discrete-event simulation with per-primitive propagation delays and inertial-delay glitch filtering.
+- Live wire coloring by signal state, with connection diagnostics that flag undriven inputs and let you click to locate them.
+- Reusable modules with named input, output and inout ports, nestable up to 64 levels deep. The hierarchy is flattened before simulation.
+- A standard library loaded from a JSON file at startup.
+- Save, load and merge circuits as JSON.
+- Verilog export.
+- Canvas notes for annotating a design.
+
+## Components
+
+| Category | Components |
+| --- | --- |
+| Sources | Switch (latching), push button (momentary, active-high or active-low), power (constant 1), ground (constant 0), clock |
+| Gates | AND, OR, XOR (each with a variable number of inputs), NOT, tri-state buffer |
+| Combinational blocks | Half adder, 2:1 mux |
+| Sequential | D flip-flop, JK flip-flop (with Q and Q'), D latch, RAM (1 to 12 address bits, 1 to 16 data bits, optional hex initializer) |
+| Output | Single-bit output indicator, hex-capable seven-segment display (4 inputs), 8x8 or 16x16 pixel matrix |
+| Hierarchy | Module ports (input, output, inout) and module instances |
+
+The seven-segment display decodes all 16 values, so a 4-bit input shows hexadecimal digits.
+
+## Project layout
+
+The exact file names depend on your setup. The parts the code expects are:
+
+```
+index.html          Toolbar, dialogs and canvas element
+main.js             Editor, schematic model, flattening and Verilog export
+src/lib.rs          Simulation core (logic, nets, primitives, event queue)
+src/wasm.rs         wasm-bindgen wrapper (WasmCircuitSim)
+pkg/                Generated WebAssembly package (strobe.js and the .wasm file)
+stdlib/std.json     Standard library, loaded at startup
+```
+
+## Building and running
+
+Build the Rust core to WebAssembly so that `pkg/strobe.js` exists. With `wasm-pack` this is typically:
+
+```
+wasm-pack build --target web --out-dir pkg
+```
+
+Adjust the command to match your crate configuration. Then serve the project directory over HTTP, because both the WebAssembly module and the standard library are fetched at runtime and will not load from a `file://` page:
+
+```
+python3 -m http.server 8000
+```
+
+Open `http://localhost:8000` in a browser.
+
+### Running the Rust tests
+
+```
+cargo test
+```
+
+The tests cover bus contention, inertial delay, multi-input gates, flip-flops, latches, a JK-based counter, RAM, the pixel matrix, bus operations and module elaboration.
+
+## Using the editor
+
+### Basics
+
+- Click a toolbar button to add a component, drag it to move it, and click a switch to toggle it.
+- Hold a push button's mouse press to drive it, and release to let it return to idle. Shift-click selects a button without pressing it.
+- Drag from a pin to start a wire. Drop on another pin to connect, or on the grid to leave a free endpoint that you can drag later.
+- Double-click a wire segment to add a bend, then drag the handles that appear on selected wires to reroute.
+- Scroll to zoom and drag empty canvas to pan.
+- Pause, play, step one tick or step to the next event from the toolbar, and change the speed with the speed selector.
+
+### Wire tools
+
+- **Wire tool**: draw wires by dragging on the grid.
+- **Parallel tool**: drag from an existing wire to start a branch, which adds a junction dot.
+- **45-degree routing**: click to add bends at 45-degree angles, click a pin to connect, and press Enter or double-click to finish.
+- **Bundles**: select two or more wires and bundle them to draw them as a labeled bus. Bundling is visual only.
+
+### Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| Ctrl/Cmd + C | Copy selected components |
+| Ctrl/Cmd + V | Paste |
+| Ctrl/Cmd + D | Duplicate |
+| R / Shift + R | Rotate selected component clockwise / counterclockwise |
+| W | Toggle wire tool |
+| P | Toggle parallel tool |
+| N | New note |
+| Esc | Cancel the current tool or wire |
+| Enter | Finish a 45-degree wire |
+| Delete / Backspace | Delete selection |
+| ? | Toggle the help panel |
+
+Shift-click adds or removes components from the selection, and Ctrl/Cmd-click does the same for wires.
+
+## Modules
+
+1. Click New module and enter a name. Names must be valid Verilog identifiers and cannot be `top`.
+2. Add input, output and inout ports, and build the circuit inside.
+3. Click Finish module to save it.
+4. Select the module in the dropdown and click Add to place an instance in the top circuit or inside another module.
+
+Existing instances update when you change a module's ports. Renaming or removing a port breaks wires attached to it in other circuits, so treat published port names as stable. A module cannot instantiate itself, directly or indirectly, and a module that is in use cannot be removed.
+
+While editing a module the simulation is paused, since there is nothing to drive it.
+
+## Saving and loading
+
+- **Export** writes a `strobe-circuit.json` file with the top circuit, all modules, notes and the viewport. The current file format version is 13, and older versions still load.
+- **Import** merges a file into the current workspace. Imported circuits are placed to the right of existing content, and modules that collide by name get an `_imported` suffix, unless the module is identical to one already loaded, in which case it is reused.
+- Projects are limited to 1 MiB.
+
+## Standard library
+
+The standard library is a single JSON file at `stdlib/std.json`. It is fetched at startup and merged in as modules only, and the top circuit in the file is ignored. The file must be self-contained: every module it instantiates must be defined in the same file, and dependencies must be defined before the modules that use them.
+
+Library modules use the `std_` prefix. The current modules are:
+
+| Module | Description |
+| --- | --- |
+| `std_FullAdder` | Full adder. Inputs A, B, Cin. Outputs S, Cout. |
+| `std_Adder4` | 4-bit ripple-carry adder. Inputs A0-A3, B0-B3, Cin. Outputs S0-S3, Cout. |
+| `std_Register4` | 4-bit latch-based register. Inputs D0-D3, W (write enable), R (read gate). Outputs O0-O3. |
+
+### Updating the library
+
+1. Edit or add modules in the app. Everything already loaded stays in the workspace.
+2. Clear the top circuit.
+3. Shift-click Export. A plain export omits modules loaded from the library, which would drop them from the file if you saved over `std.json`.
+4. Open the file and confirm that every module name is present before saving it as `stdlib/std.json`.
+5. Commit the file. The diff is the best check that nothing disappeared.
+
+Do not rename or remove ports on library modules once other modules or saved projects use them.
+
+## Verilog export
+
+Use the Verilog export button to write `strobe-circuit.v`. Library modules are left out by default. Shift-click to include them, which gives a self-contained file for a simulator.
+
+How the circuit maps to Verilog:
+
+- Each module becomes a `module`, emitted in dependency order, and the top circuit becomes `module top`.
+- In `top`, switches and buttons become input ports (`sw<id>`, `btn<id>`), and outputs and seven-segment pins become output ports (`out<id>`, `seg<id>_d<n>`).
+- Gates, tri-state buffers, muxes and adders become `assign` statements.
+- Flip-flops and latches become `always` blocks writing a private `reg`, initialized to 0 to match the simulator.
+- RAM becomes a `reg` array with a combinational read and a rising-edge write.
+- Clocks become simulation-only `always #half` generators.
+- Pixel matrix displays have no Verilog equivalent and are emitted as a comment.
+
+### Known differences from the simulator
+
+- Propagation delays are not exported, so timing and glitch behavior differ. Settled values match.
+- The simulator turns Z into X at gate and flip-flop inputs, and only treats a clean 0 to 1 transition as a clock edge. Verilog is more permissive, so differences appear only when inputs are floating or unknown.
+- Clock generators are not synthesizable.
+- Port and module names are not checked against Verilog reserved words.
+
+### Testing an export
+
+Install Icarus Verilog, write a testbench for the module, and run:
+
+```
+iverilog -s tb -o sim tb.v strobe-circuit.v
+vvp sim
+```
+
+Use `-s tb` to make the testbench the root module. Compare results against a testbench with exhaustive input checks where the input space is small, as with the adder.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Nets | 4096 |
+| Components per circuit | 4096 |
+| Module definitions | 256 |
+| Module hierarchy depth | 64 |
+| Expanded module instances | 4096 |
+| Flattened primitives | 16384 |
+| Total RAM words | 131072 |
+| Wires per circuit | 8192 |
+| Notes per circuit | 512 |
+| Project file size | 1 MiB |
+
+## Simulation model
+
+- Logic values are 0, 1, X (unknown or contention) and Z (high impedance).
+- A net's value is resolved from all of its drivers. Conflicting 0 and 1 drivers give X, and Z drivers are ignored unless every driver is Z.
+- Gates treat Z inputs as X. A 0 input to an AND, or a 1 input to an OR, still resolves to a definite output.
+- Primitives schedule their outputs after a propagation delay. A newer scheduled value from the same driver cancels an older pending one, which filters glitches shorter than the delay.
+- Flip-flops and latches start at 0. Flip-flops trigger on a clean transition of the clock on the selected edge.
+- RAM reads are combinational, writes happen on the rising clock edge when write-enable is 1, and unwritten words are 0.
+- The matrix display writes on a rising clock edge. FILL takes priority over PLOT.
