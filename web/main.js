@@ -690,9 +690,12 @@ function createButtonNode(x, y, activeHigh = true) {
 
 function setButtonPressed(node, pressed) {
   if (node.pressed === pressed) return;
+  const previous = sourceValue(node);
   node.pressed = pressed;
+  const value = sourceValue(node);
   if (!editingModuleName) {
-    sim.drive_input(0n, node.driverId, node.pins[0].netId, sourceValue(node));
+    recordInput(node, previous, value);
+    sim.drive_input(0n, node.driverId, node.pins[0].netId, value);
   }
 }
 
@@ -980,6 +983,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
   const primitives = [];
   const sourceDrives = [];
   let moduleExpansionCount = 0;
+  let rootAssignments = null;
   let totalMemoryWords = 0;
   function addPrimitive(primitive) {
     if (primitives.length >= 16_384) {
@@ -991,6 +995,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
   function expand(graph, path, externalPorts, depth) {
     if (depth > 64) throw new Error("Module hierarchy exceeds 64 levels");
     const assignments = computeNetAssignments(graph.nodes, graph.wires);
+    if (depth === 0) rootAssignments = assignments;
     const localNets = Array.from(
       { length: assignments.netCount },
       (_, id) => `${path}:net:${id}`
@@ -1153,6 +1158,14 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
     throw new Error(`Flattened circuit needs ${denseNets.size} nets; the limit is ${MAX_NETS}`);
   }
   const netId = (key) => denseNets.get(findNet(key));
+  const rootPinNet = new Map();
+  for (const node of circuit.nodes) {
+    for (const pin of node.pins) {
+      const local = rootAssignments?.pinToNet.get(pin.id);
+      if (local !== undefined) rootPinNet.set(pin.id, netId(`top:net:${local}`));
+    }
+  }
+
   let sourceDriverId = SWITCH_DRIVER_BASE;
   for (const drive of sourceDrives) {
     drive.netId = netId(drive.net);
@@ -1181,7 +1194,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
     }
   }
 
-  return { netCount: denseNets.size, primitives, sourceDrives };
+  return { netCount: denseNets.size, primitives, sourceDrives, rootPinNet };
 }
 
 function addModulePort(direction) {
@@ -1329,16 +1342,21 @@ function removeSelectedModule() {
 }
 
 let sim = new WasmCircuitSim(MAX_NETS);
+let preserveTrace = false;
 
-function rebuildWasmAndDriveSwitches() {
+function rebuildWasmAndDriveSwitches(targetTime = null) {
   if (editingModuleName) return;
-  const currentTime = sim.now();
+  const currentTime = targetTime ?? sim.now();
   const flattened = flattenCircuitGraph(rootCircuit, modules);
+  lastRootPinNet = flattened.rootPinNet;
   if (flattened.sourceDrives.length > MAX_U32 - SWITCH_DRIVER_BASE) {
     throw new Error("Flattened circuit exceeds the source driver ID limit");
   }
   sim = new WasmCircuitSim(MAX_NETS);
   let primitiveId = 0;
+
+  if (!preserveTrace) { for (const s of watched) { s.events = []; s.lastT = -1n; } }
+  applyWatches(); // must run before start_clocks()
 
   for (const primitive of flattened.primitives) {
     if (primitive.type === "clock") {
@@ -1405,16 +1423,353 @@ function rebuildWasmAndDriveSwitches() {
     }
   }
 
+  const logged = [];
   for (const drive of flattened.sourceDrives) {
-    sim.drive_input(0n, drive.driverId, drive.netId, drive.value);
+    const entry = drive.isRoot ? inputLog.get(drive.node.id) : undefined;
+    // A toggled source starts from its logged initial value, not its current one.
+    sim.drive_input(0n, drive.driverId, drive.netId, entry ? entry.initial : drive.value);
+    if (entry) for (const ev of entry.events) logged.push({ t: ev.t, drive, v: ev.v });
   }
+  logged.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0)); // stable, BigInt-safe
 
   sim.start_clocks();
   sim.run_until(0n, 1_000);
 
-  if (currentTime > 0n) {
-    sim.run_until(currentTime, 10_000);
+  let i = 0;
+  while (i < logged.length && logged[i].t <= currentTime) {
+    const t = logged[i].t;
+    advanceSim(t);
+    for (; i < logged.length && logged[i].t === t; i++) {
+      const { drive, v } = logged[i];
+      sim.drive_input(0n, drive.driverId, drive.netId, v);
+    }
   }
+  advanceSim(currentTime);
+
+  // Show each source as it is at the replay time, not as you last left it.
+  for (const drive of flattened.sourceDrives) {
+    const entry = drive.isRoot ? inputLog.get(drive.node.id) : undefined;
+    if (!entry) continue;
+    let v = entry.initial;
+    for (const ev of entry.events) if (ev.t <= currentTime) v = ev.v;
+    if (drive.node.type === "switch") drive.node.value = v;
+    else if (drive.node.type === "button") {
+      drive.node.pressed = (v === STATE_ONE) === drive.node.activeHigh;
+    }
+  }
+  drainTrace();
+}
+
+// ---------------------------------------------------------------------------
+// Logic analyzer
+// ---------------------------------------------------------------------------
+const inputLog = new Map(); // root node id -> { initial, events: [{ t: BigInt, v }] }
+let rewound = false;        // set by jumpToTick; the next input or run branches the timeline
+
+function advanceSim(t) {
+  for (let guard = 0; sim.now() < t && guard < 200; guard++) {
+    sim.run_until(t, 10_000);
+    if (sim.next_event_time() === undefined) break;
+  }
+}
+
+function truncateFuture(now) {
+  for (const entry of inputLog.values()) {
+    entry.events = entry.events.filter((ev) => ev.t <= now);
+  }
+  for (const s of watched) {
+    s.events = s.events.filter((ev) => ev.t <= now);
+    s.lastT = s.events.at(-1)?.t ?? -1n;
+  }
+}
+
+function branchIfRewound() {
+  if (!rewound) return;
+  rewound = false;
+  truncateFuture(sim.now());
+}
+
+function recordInput(node, previous, value) {
+  if (editingModuleName) return; // module-local IDs would collide with root IDs
+  branchIfRewound();
+  let entry = inputLog.get(node.id);
+  if (!entry) inputLog.set(node.id, (entry = { initial: previous, events: [] }));
+  entry.events.push({ t: sim.now(), v: value });
+}
+
+let lastRootPinNet = new Map();
+const watched = []; // { pinId, label, netId, events: [{t: BigInt, v}], lastT: BigInt }
+const WAVE = { open: false, height: 220, ticksPerPx: 0.25, scrollT: 0, follow: true,
+               cursorT: null, rowH: 26, nameW: 150 };
+
+// --- Floating, movable, dockable waveform window ---
+const WAVE_KEY = "strobe-wave-rect";
+const WAVE_MIN = { w: 320, h: 120 };
+Object.assign(WAVE, { docked: true, rect: { x: 0, y: 0, w: 760, h: 220 } });
+try {
+  const saved = JSON.parse(localStorage.getItem(WAVE_KEY));
+  if (saved && [saved.x, saved.y, saved.w, saved.h].every(Number.isFinite)) {
+    WAVE.rect = { x: saved.x, y: saved.y, w: saved.w, h: saved.h };
+    WAVE.docked = saved.docked !== false;
+  }
+} catch {}
+
+const waveDrawer = document.createElement("div");
+waveDrawer.id = "wave-drawer";
+Object.assign(waveDrawer.style, {
+  position: "fixed", display: "none", flexDirection: "column", zIndex: 5,
+  background: "#0a0a0a", border: "1px solid #8a7326", borderRadius: "6px",
+  boxShadow: "0 8px 24px rgba(0,0,0,.5)", overflow: "hidden",
+});
+waveDrawer.innerHTML = `
+  <div id="wave-head" style="display:flex;align-items:center;gap:8px;padding:3px 8px;font:11px monospace;color:#e8e2d0;cursor:grab;user-select:none;flex:none;border-bottom:1px solid #3a3314">
+    <span>WAVEFORM</span>
+    <button id="wave-follow" type="button">Follow</button>
+    <button id="wave-clear" type="button">Clear</button>
+    <button id="wave-dock" type="button">Float</button>
+    <span id="wave-info" style="flex:1"></span>
+    <button id="wave-close" type="button" title="Close">✕</button>
+  </div>
+  <div style="flex:1;position:relative;min-height:0">
+    <canvas id="wave-canvas" style="position:absolute;inset:0;width:100%;height:100%"></canvas>
+  </div>
+  <div id="wave-resize" style="position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#8a7326 50%)"></div>`;
+document.body.append(waveDrawer);
+const waveCanvas = waveDrawer.querySelector("#wave-canvas");
+const wctx = waveCanvas.getContext("2d");
+const waveHead = waveDrawer.querySelector("#wave-head");
+
+function layoutWave() {
+  const r = WAVE.rect;
+  r.w = Math.min(Math.max(WAVE_MIN.w, r.w), window.innerWidth);
+  r.h = Math.min(Math.max(WAVE_MIN.h, r.h), window.innerHeight);
+  if (WAVE.docked) {                       // bottom edge, horizontally centered
+    r.x = (window.innerWidth - r.w) / 2;
+    r.y = window.innerHeight - r.h;
+  } else {                                 // free, kept on screen
+    r.x = Math.min(Math.max(0, r.x), window.innerWidth - r.w);
+    r.y = Math.min(Math.max(0, r.y), window.innerHeight - r.h);
+  }
+  Object.assign(waveDrawer.style, {
+    left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px`,
+    borderBottomLeftRadius: WAVE.docked ? "0" : "6px",
+    borderBottomRightRadius: WAVE.docked ? "0" : "6px",
+  });
+  waveDrawer.querySelector("#wave-dock").textContent = WAVE.docked ? "Float" : "Dock";
+}
+function saveWave() {
+  try { localStorage.setItem(WAVE_KEY, JSON.stringify({ ...WAVE.rect, docked: WAVE.docked })); } catch {}
+}
+window.addEventListener("resize", layoutWave);
+
+function setWaveOpen(open) {
+  WAVE.open = open;
+  waveDrawer.style.display = open ? "flex" : "none";
+  if (open) layoutWave();
+  document.getElementById("btn-wave")?.setAttribute("aria-pressed", String(open));
+}
+
+// Drag by the header; dropping within 24px of the bottom re-docks.
+waveHead.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("button")) return;
+  const sx = e.clientX, sy = e.clientY, r0 = { ...WAVE.rect };
+  waveHead.setPointerCapture(e.pointerId);
+  waveHead.style.cursor = "grabbing";
+  const move = (ev) => {
+    WAVE.docked = false;
+    WAVE.rect.x = r0.x + ev.clientX - sx;
+    WAVE.rect.y = r0.y + ev.clientY - sy;
+    layoutWave();
+  };
+  const up = () => {
+    waveHead.removeEventListener("pointermove", move);
+    waveHead.removeEventListener("pointerup", up);
+    waveHead.style.cursor = "grab";
+    if (WAVE.rect.y + WAVE.rect.h >= window.innerHeight - 24) WAVE.docked = true;
+    layoutWave();
+    saveWave();
+  };
+  waveHead.addEventListener("pointermove", move);
+  waveHead.addEventListener("pointerup", up);
+});
+
+// Resize from the bottom-right grip.
+waveDrawer.querySelector("#wave-resize").addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const grip = e.currentTarget;
+  const sx = e.clientX, sy = e.clientY, r0 = { ...WAVE.rect };
+  grip.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    WAVE.rect.w = r0.w + (WAVE.docked ? dx * 2 : dx);  // docked stays centered
+    WAVE.rect.h = r0.h + (WAVE.docked ? -dy : dy);     // docked grows upward
+    layoutWave();
+  };
+  const up = () => {
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", up);
+    saveWave();
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", up);
+});
+
+waveDrawer.querySelector("#wave-dock").onclick = () => {
+  WAVE.docked = !WAVE.docked;
+  if (!WAVE.docked) WAVE.rect.y -= 40;     // lift it so the change is visible
+  layoutWave();
+  saveWave();
+};
+waveDrawer.querySelector("#wave-close").onclick = () => setWaveOpen(false);
+
+function pinLabel(node, pin) {
+  return `${node.type}#${node.id}.${pin.label ?? pin.id.slice(pin.id.indexOf(":") + 1)}`;
+}
+
+function addToWaveform(pinId) {
+  if (watched.some((s) => s.pinId === pinId)) return;
+  const owner = findPinOwner({ id: pinId });
+  if (!owner) return;
+  watched.push({ pinId, label: pinLabel(owner.node, owner.pin),
+                 netId: owner.pin.netId, events: [], lastT: -1n });
+  setWaveOpen(true);
+  preserveTrace = true;           // keep other signals' history
+  rebuildWasmAndDriveSwitches();  // replay so the new signal gets history
+  preserveTrace = false;
+}
+
+function applyWatches() {
+  for (const s of watched) {
+    const net = lastRootPinNet.get(s.pinId);
+    if (net === undefined) continue;
+    s.netId = net;
+    sim.watch_net(net);
+  }
+}
+
+function drainTrace() {
+  const byNet = new Map(watched.map((s) => [s.netId, s]));
+  for (const packed of sim.drain_trace()) {
+    const s = byNet.get(Number((packed >> 2n) & 0x3fffn));
+    if (!s) continue;
+    const t = packed >> 16n;
+    if (t < s.lastT) continue;               // replayed history we already have
+    if (t === s.lastT && s.events.at(-1)?.v === Number(packed & 3n)) continue;
+    s.events.push({ t, v: Number(packed & 3n) });
+    s.lastT = t;
+  }
+}
+
+function jumpToTick(t) {
+  running = false;
+  document.getElementById("btn-play").textContent = "Play";
+  preserveTrace = true;
+  rebuildWasmAndDriveSwitches(BigInt(t));
+  rewound = true;
+  preserveTrace = false;
+  WAVE.follow = false;
+}
+
+function drawWaveforms() {
+  if (!WAVE.open) return;
+  const r = waveCanvas.getBoundingClientRect();
+  const pw = Math.round(r.width * devicePixelRatio);
+  const ph = Math.round(r.height * devicePixelRatio);
+  if (waveCanvas.width !== pw || waveCanvas.height !== ph) {
+    waveCanvas.width = pw;
+    waveCanvas.height = ph;
+  }
+  const c = wctx;
+  c.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  c.clearRect(0, 0, r.width, r.height);
+
+  const now = Number(sim.now());
+  const plotW = r.width - WAVE.nameW;
+  if (WAVE.follow) WAVE.scrollT = Math.max(0, now - plotW * WAVE.ticksPerPx);
+  const tx = (t) => WAVE.nameW + (Number(t) - WAVE.scrollT) / WAVE.ticksPerPx;
+
+  c.font = "10px monospace";
+  c.textBaseline = "middle";
+  watched.forEach((s, i) => {
+    const y0 = 8 + i * WAVE.rowH, hi = y0 + 4, lo = y0 + WAVE.rowH - 8, mid = (hi + lo) / 2;
+    c.fillStyle = "#cbd5e1";
+    c.fillText(s.label, 6, mid);
+
+    const evs = s.events;
+    for (let k = 0; k < evs.length; k++) {
+      const x1 = Math.max(WAVE.nameW, tx(evs[k].t));
+      const x2 = Math.min(r.width, k + 1 < evs.length ? tx(evs[k + 1].t) : tx(now));
+      if (x2 < WAVE.nameW || x1 > r.width || x2 <= x1) continue;
+      const v = evs[k].v;
+      c.strokeStyle = STATE_COLORS[v]; c.fillStyle = STATE_COLORS[v]; c.lineWidth = 2;
+      if (v === STATE_X) { c.globalAlpha = 0.35; c.fillRect(x1, hi, x2 - x1, lo - hi); c.globalAlpha = 1; }
+      const y = v === STATE_ONE ? hi : v === STATE_ZERO ? lo : mid;
+      c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); c.stroke();
+      if (k > 0) {                       // vertical edge from previous level
+        const pv = evs[k - 1].v;
+        const py = pv === STATE_ONE ? hi : pv === STATE_ZERO ? lo : mid;
+        c.beginPath(); c.moveTo(x1, py); c.lineTo(x1, y); c.stroke();
+      }
+    }
+  });
+
+  const nowX = tx(now);                  // "now" marker
+  c.strokeStyle = "#38bdf8"; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(nowX, 0); c.lineTo(nowX, r.height); c.stroke();
+  if (WAVE.cursorT !== null) {           // clicked cursor
+    c.strokeStyle = "#f0cf65";
+    const cx = tx(WAVE.cursorT);
+    c.beginPath(); c.moveTo(cx, 0); c.lineTo(cx, r.height); c.stroke();
+  }
+  waveDrawer.querySelector("#wave-info").textContent =
+    `t=${now}${WAVE.cursorT !== null ? ` · cursor=${WAVE.cursorT}` : ""}`;
+}
+
+waveCanvas.addEventListener("pointerdown", (e) => {
+  const r = waveCanvas.getBoundingClientRect();
+  if (e.clientX - r.left < WAVE.nameW) return;
+  const t = Math.max(0, Math.round(WAVE.scrollT + (e.clientX - r.left - WAVE.nameW) * WAVE.ticksPerPx));
+  WAVE.cursorT = t;
+  jumpToTick(t);
+});
+waveCanvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  WAVE.ticksPerPx = Math.min(64, Math.max(0.02, WAVE.ticksPerPx * (e.deltaY < 0 ? 0.8 : 1.25)));
+  if (!e.shiftKey) return;
+  WAVE.follow = false; WAVE.scrollT = Math.max(0, WAVE.scrollT + e.deltaY * WAVE.ticksPerPx);
+}, { passive: false });
+waveDrawer.querySelector("#wave-follow").onclick = () => (WAVE.follow = true);
+waveDrawer.querySelector("#wave-clear").onclick = () => { watched.length = 0; };
+
+// Right-click -> "Add to Waveform" (pin first, then wire)
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const { sx, sy } = getCanvasPointer(e);
+  const w = screenToWorld(sx, sy);
+  const pinHit = hitTestPin(w.x, w.y);
+  const wireHit = pinHit ? null : hitTestWire(w.x, w.y);
+  const pinId = pinHit?.pin.id
+    ?? (wireHit && (wires[wireHit.wireIndex].fromPin ?? wires[wireHit.wireIndex].toPin)?.id);
+  if (!pinId) return;
+  showMiniMenu(e.clientX, e.clientY, [["Add to Waveform", () => addToWaveform(pinId)]]);
+});
+
+function showMiniMenu(x, y, items) {
+  document.getElementById("mini-menu")?.remove();
+  const m = document.createElement("div");
+  m.id = "mini-menu";
+  Object.assign(m.style, { position: "fixed", left: `${x}px`, top: `${y}px`, zIndex: 10,
+    background: "#0a0a0a", border: "1px solid #8a7326", font: "12px monospace" });
+  for (const [label, fn] of items) {
+    const b = document.createElement("button");
+    b.textContent = label; b.style.cssText = "display:block;width:100%;text-align:left";
+    b.onclick = () => { m.remove(); fn(); };
+    m.append(b);
+  }
+  document.body.append(m);
+  setTimeout(() => window.addEventListener("pointerdown", (ev) => {
+    if (!m.contains(ev.target)) m.remove();
+  }, { once: true }), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2546,6 +2901,11 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
+  if (!commandKey && e.key.toLowerCase() === "l") {
+    setWaveOpen(!WAVE.open);
+    e.preventDefault();
+    return;
+  }
   if (
     e.key === "Escape" &&
     (wireToolEnabled ||
@@ -2613,14 +2973,20 @@ document.getElementById("sel-speed").onchange = (e) => {
 document.getElementById("btn-step").onclick = () => {
   running = false;
   document.getElementById("btn-play").textContent = "Play";
+  branchIfRewound();
   sim.run_until(sim.now() + 1n, 1_000);
+  drainTrace();
 };
 
 document.getElementById("btn-next-ev").onclick = () => {
   running = false;
   document.getElementById("btn-play").textContent = "Play";
+  branchIfRewound();
   sim.step_to_next_event(1_000);
+  drainTrace();
 };
+
+document.getElementById("btn-wave").onclick = () => setWaveOpen(!WAVE.open);
 
 // ---------------------------------------------------------------------------
 // Pointer & Wheel Interactions
@@ -3053,7 +3419,9 @@ canvas.addEventListener("pointerup", (e) => {
   ) {
     // Quick click on a switch toggles 0 <-> 1
     const sw = interaction.dragNode;
+    const previous = sw.value;
     sw.value = sw.value === STATE_ONE ? STATE_ZERO : STATE_ONE;
+    recordInput(sw, previous, sw.value);
     sim.drive_input(0n, sw.driverId, sw.pins[0].netId, sw.value);
   }
 
@@ -3218,6 +3586,7 @@ importFileInput.addEventListener("change", async () => {
 document.getElementById("btn-play").onclick = (e) => {
   running = !running;
   e.target.textContent = running ? "Pause" : "Play";
+  if (running) branchIfRewound();
 };
 
 const helpButton = document.getElementById("btn-help");
@@ -4657,8 +5026,10 @@ function render(nowMs = performance.now()) {
     const msPerTick = 1000 / ticksPerSecond;
     const ticksToRun = Math.min(50, Math.floor(tickAccumulatorMs / msPerTick));
     if (ticksToRun > 0) {
+      branchIfRewound();
       tickAccumulatorMs -= ticksToRun * msPerTick;
       sim.run_until(sim.now() + BigInt(ticksToRun), 5_000);
+      drainTrace();
     }
   }
 
@@ -4970,6 +5341,8 @@ function render(nowMs = performance.now()) {
     ? `Editing module ${editingModuleName}`
     : `${running ? "Running" : "Paused"}`;
   hud.textContent = `t=${sim.now()} · ${context} · ${connectionDiagnostics.length} connection error${connectionDiagnostics.length === 1 ? "" : "s"}${statusMessage ? ` · ${statusMessage}` : ""}`;
+  
+  drawWaveforms();
   requestAnimationFrame(render);
 }
 

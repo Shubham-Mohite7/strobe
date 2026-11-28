@@ -651,6 +651,8 @@ pub struct CircuitSim {
     pub primitives: Vec<Primitive>,
     input_scratch: Vec<Logic>,
     req_scratch: Vec<ScheduleRequest>,
+    watched: Vec<bool>,
+    trace: Vec<u64>,
 }
 
 impl CircuitSim {
@@ -675,6 +677,8 @@ impl CircuitSim {
             primitives,
             input_scratch: Vec::with_capacity(16),
             req_scratch: Vec::with_capacity(16),
+            watched: vec![false; num_nets], 
+            trace: Vec::new(),
         }
     }
 
@@ -883,6 +887,15 @@ impl CircuitSim {
                     if changed.is_some() {
                         self.propagate_net_change(net_id);
                     }
+
+                    if let Some(new_state) = changed {
+                        if self.watched.get(net_id as usize).copied().unwrap_or(false)
+                            && self.trace.len() < 1_000_000
+                        {
+                            self.trace.push((ev.time << 16) | ((net_id as u64) << 2) | new_state as u64);
+                        }
+                        self.propagate_net_change(net_id);
+                    }
                 }
             }
         }
@@ -924,6 +937,14 @@ impl CircuitSim {
             // Put the (now-empty) allocated Vec back so capacity is reused.
             self.req_scratch = pending;
         }
+    }
+
+    pub fn watch_net(&mut self, net_id: u32) {
+        if let Some(w) = self.watched.get_mut(net_id as usize) { *w = true; }
+    }
+
+    pub fn drain_trace(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.trace)
     }
 }
 

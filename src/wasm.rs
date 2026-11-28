@@ -215,6 +215,17 @@ impl WasmCircuitSim {
         }
     }
 
+    /// Start recording transitions on `net_id`. Call before `start_clocks()` so t=0 events are captured.
+    pub fn watch_net(&mut self, net_id: u32) {
+        self.sim.watch_net(net_id);
+    }
+    
+    /// Returns and clears recorded transitions, packed as `time << 16 | net << 2 | state`.
+    /// wasm-bindgen exposes this to JS as a BigUint64Array.
+    pub fn drain_trace(&mut self) -> Vec<u64> {
+        self.sim.drain_trace()
+    }
+
     pub fn next_event_time(&self) -> Option<u64> {
         self.sim.queue.peek().map(|std::cmp::Reverse(ev)| ev.time)
     }

@@ -44,7 +44,7 @@ stdlib/std.json     Standard library, loaded at startup
 Build the Rust core to WebAssembly so that `pkg/strobe.js` exists. With `wasm-pack` this is typically:
 
 ```
-wasm-pack build --target web --out-dir pkg
+wasm-pack build --target web --out-dir web/pkg
 ```
 
 Adjust the command to match your crate configuration. Then serve the project directory over HTTP, because both the WebAssembly module and the standard library are fetched at runtime and will not load from a `file://` page:
