@@ -291,7 +291,7 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
     ...(portName ? { portName } : {}),
   });
 
-  if (type === "switch" || type === "power") {
+  if (type === "switch" || type === "power" || type === "ground" || type === "button") {
     return {
       id,
       type,
@@ -300,6 +300,9 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       w: 80,
       h: 40,
       ...(type === "switch" ? { value: properties.value } : {}),
+      ...(type === "button"
+        ? { activeHigh: properties.activeHigh ?? true, pressed: false }
+        : {}),
       driverId: SWITCH_DRIVER_BASE + id,
       pins: [pin("out", "out", 80, 20)],
     };
@@ -546,7 +549,7 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       w: 140,
       h: 140,
       pins: Array.from({ length: 4 }, (_, bit) =>
-        pin(`bit${bit}`, "in", 0, 30 + bit * 25, `D${bit}`)
+        pin(`bit${bit}`, "in", 0, 40 + bit * GRID, `D${bit}`)
       ),
     };
   }
@@ -655,6 +658,39 @@ function createPowerNode(x, y) {
   nodes.push(node);
   rebuildWasmAndDriveSwitches();
   return node;
+}
+
+function sourceValue(node) {
+  switch (node.type) {
+    case "power":  return STATE_ONE;
+    case "ground": return STATE_ZERO;
+    case "button": return node.pressed === node.activeHigh ? STATE_ONE : STATE_ZERO;
+    default:       return node.value; // switch
+  }
+}
+
+function createGroundNode(x, y) {
+  const id = nextNodeId++;
+  const node = makeNode("ground", id, snap(x), snap(y), {}, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
+}
+
+function createButtonNode(x, y, activeHigh = true) {
+  const id = nextNodeId++;
+  const node = makeNode("button", id, snap(x), snap(y), { activeHigh }, allocNet);
+  nodes.push(node);
+  rebuildWasmAndDriveSwitches();
+  return node;
+}
+
+function setButtonPressed(node, pressed) {
+  if (node.pressed === pressed) return;
+  node.pressed = pressed;
+  if (!editingModuleName) {
+    sim.drive_input(0n, node.driverId, node.pins[0].netId, sourceValue(node));
+  }
 }
 
 function createGateNode(type, x, y) {
@@ -876,6 +912,7 @@ function activateCircuit(circuit, moduleName = null) {
   clearNodeSelection();
   interaction.mode = "idle";
   interaction.dragNode = null;
+  if (interaction.heldButton) { interaction.heldButton.pressed = false; interaction.heldButton = null; }
   interaction.wireStart = null;
   interaction.branchSource = null;
   recomputeNets();
@@ -990,11 +1027,12 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
       }
 
       const net = (index) => localNet(node.pins[index]);
-      if (node.type === "switch" || node.type === "power") {
+      if (
+        node.type === "switch" || node.type === "power" || node.type === "ground" || node.type === "button") {
         sourceDrives.push({
           node,
           net: net(0),
-          value: node.type === "power" ? STATE_ONE : node.value,
+          value: sourceValue(node),
           isRoot: graph === rootCircuit,
         });
       } else if (node.type === "and" || node.type === "or" || node.type === "xor") {
@@ -2238,6 +2276,7 @@ function deleteSelected() {
 
 function nodeCloneProperties(node) {
   if (node.type === "switch") return { value: node.value };
+  if (node.type === "button") return { activeHigh: node.activeHigh };
   if (["and", "or", "xor"].includes(node.type)) {
     return { inputCount: node.pins.length - 1 };
   }
@@ -2725,6 +2764,11 @@ canvas.addEventListener("pointerdown", (e) => {
       }));
     interaction.dragStartNodePosition = { x: nodeHit.x, y: nodeHit.y };
     interaction.dragOffset = { x: world.x - nodeHit.x, y: world.y - nodeHit.y };
+    if (nodeHit.type === "button" && !e.shiftKey) {
+      setButtonPressed(nodeHit, true);
+      interaction.heldButton = nodeHit;
+      canvas.setPointerCapture(e.pointerId); // so release outside the canvas still fires
+    }
     return;
   }
 
@@ -2854,7 +2898,12 @@ canvas.addEventListener("pointerup", (e) => {
   const { sx, sy } = getCanvasPointer(e);
   const world = screenToWorld(sx, sy);
 
-    interaction.dragNote = null;
+  interaction.dragNote = null;
+
+  if (interaction.heldButton) {
+    setButtonPressed(interaction.heldButton, false);
+    interaction.heldButton = null;
+  }
 
   if (
     wire45DegreeBendsEnabled &&
@@ -3033,6 +3082,10 @@ canvas.addEventListener("pointercancel", () => {
   interaction.routeAxis = null;
   interaction.endpointWireIndex = null;
   interaction.endpointSide = null;
+  if (interaction.heldButton) {
+    setButtonPressed(interaction.heldButton, false);
+    interaction.heldButton = null;
+  }
 });
 
 canvas.addEventListener("dblclick", (e) => {
@@ -3088,6 +3141,9 @@ canvas.addEventListener(
 // ---------------------------------------------------------------------------
 // Toolbar Actions
 // ---------------------------------------------------------------------------
+document.getElementById("btn-ground")?.addEventListener("click", () => createGroundNode(120, 200));
+document.getElementById("btn-button")?.addEventListener("click", () => createButtonNode(120, 260, true));
+document.getElementById("btn-button-low")?.addEventListener("click", () => createButtonNode(120, 320, false));
 document.getElementById("btn-tribuf").onclick = () => createGateNode("triBuf", 260, 430);
 document.getElementById("btn-switch").onclick = () => createSwitchNode(120, 120);
 document.getElementById("btn-power").onclick = () => createPowerNode(120, 120);
@@ -3385,6 +3441,7 @@ function serializeCircuitGraph(circuit) {
         rotation: node.rotation,
       };
       if (node.type === "switch") saved.value = node.value;
+      if (node.type === "button") saved.activeHigh = node.activeHigh;
       if (node.type === "clock") saved.halfPeriod = node.halfPeriod.toString();
       if (node.type === "dff") {
         saved.risingEdge = node.risingEdge;
@@ -3435,7 +3492,7 @@ function exportProjectData() {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 12,
+    version: 13,
     top: serializeCircuitGraph(rootCircuit),
     modules: [...modules.values()].map((module) => ({
       name: module.name,
@@ -3489,6 +3546,8 @@ function readCircuitGraph(graph, modulePortSpecs) {
       ![
         "switch",
         "power",
+        "button",
+        "ground",
         "and",
         "or",
         "not",
@@ -3587,6 +3646,11 @@ function readCircuitGraph(graph, modulePortSpecs) {
       }
       properties.moduleName = saved.moduleName;
       properties.ports = modulePortSpecs.get(saved.moduleName);
+    } else if (saved.type === "button") {
+      if (typeof saved.activeHigh !== "boolean") {
+        throw new Error(`Button ${saved.id} has an invalid polarity`);
+      }
+      properties.activeHigh = saved.activeHigh;
     }
 
     const nodeX = snap(saved.x);
@@ -3821,7 +3885,7 @@ function readCircuitProject(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
   }
 
@@ -3915,6 +3979,7 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
   for (const sourceNode of source.nodes) {
     const properties = {};
     if (sourceNode.type === "switch") properties.value = sourceNode.value;
+    if (sourceNode.type === "button") properties.activeHigh = sourceNode.activeHigh;
     if (sourceNode.type === "clock") properties.halfPeriod = sourceNode.halfPeriod;
     if (sourceNode.type === "dff") {
       properties.risingEdge = sourceNode.risingEdge;
@@ -4537,6 +4602,13 @@ function render(nowMs = performance.now()) {
         node.y + node.h / 2 + 4
       );
       ctx.textAlign = "start";
+    } else if (node.type === "ground") {
+      ctx.fillText("GND: 0", node.x + 12, node.y + node.h / 2 + 4);
+    } else if (node.type === "button") {
+      ctx.fillText(
+        `BTN ${node.activeHigh ? "H" : "L"} ${node.pressed ? "▼" : "▲"}`,
+        node.x + 12, node.y + node.h / 2 + 4
+      );
     }
 
     for (const pin of node.pins) {
