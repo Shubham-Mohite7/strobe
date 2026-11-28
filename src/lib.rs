@@ -683,6 +683,16 @@ impl CircuitSim {
         let mut processed = 0;
 
         while processed < max_events {
+            // Drop superseded events so the time check sees a live one.
+            while let Some(&Reverse(ev)) = self.queue.peek() {
+                let stale = matches!(
+                    ev.payload,
+                    EventPayload::DriveNet { driver_id, net_id, generation, .. }
+                        if self.latest_gen.get(&(driver_id, net_id)).copied().unwrap_or(0) != generation
+                );
+                if stale { self.queue.pop(); } else { break; }
+            }
+
             let Some(Reverse(next_ev)) = self.queue.peek() else {
                 self.now = target_time;
                 break;
