@@ -1,0 +1,584 @@
+{
+  "format": "strobe-circuit",
+  "version": 13,
+  "top": {
+    "nodes": [],
+    "notes": [],
+    "wires": []
+  },
+  "modules": [
+    {
+      "name": "std_FullAdder",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "port",
+          "x": 120,
+          "y": 160,
+          "rotation": 0,
+          "name": "A",
+          "direction": "input"
+        },
+        {
+          "id": 2,
+          "type": "port",
+          "x": 120,
+          "y": 280,
+          "rotation": 0,
+          "name": "B",
+          "direction": "input"
+        },
+        {
+          "id": 3,
+          "type": "port",
+          "x": 120,
+          "y": 400,
+          "rotation": 0,
+          "name": "Cin",
+          "direction": "input"
+        },
+        {
+          "id": 4,
+          "type": "port",
+          "x": 740,
+          "y": 160,
+          "rotation": 0,
+          "name": "S",
+          "direction": "output"
+        },
+        {
+          "id": 5,
+          "type": "port",
+          "x": 740,
+          "y": 280,
+          "rotation": 0,
+          "name": "Cout",
+          "direction": "output"
+        },
+        {
+          "id": 6,
+          "type": "xor",
+          "x": 360,
+          "y": 180,
+          "rotation": 0,
+          "inputCount": 2
+        },
+        {
+          "id": 7,
+          "type": "xor",
+          "x": 500,
+          "y": 200,
+          "rotation": 0,
+          "inputCount": 2
+        },
+        {
+          "id": 8,
+          "type": "and",
+          "x": 360,
+          "y": 260,
+          "rotation": 0,
+          "inputCount": 2
+        },
+        {
+          "id": 9,
+          "type": "or",
+          "x": 600,
+          "y": 280,
+          "rotation": 0,
+          "inputCount": 2
+        },
+        {
+          "id": 10,
+          "type": "and",
+          "x": 500,
+          "y": 340,
+          "rotation": 0,
+          "inputCount": 2
+        }
+      ],
+      "notes": [],
+      "wires": [
+        {
+          "fromPin": "1:port",
+          "toPin": "6:in0",
+          "junctionPoints": [
+            {
+              "x": 320,
+              "y": 200
+            }
+          ]
+        },
+        {
+          "fromPin": "2:port",
+          "toPin": "6:in1",
+          "routePoints": [
+            {
+              "x": 300,
+              "y": 320
+            },
+            {
+              "x": 300,
+              "y": 240
+            }
+          ],
+          "junctionPoints": [
+            {
+              "x": 340,
+              "y": 240
+            }
+          ]
+        },
+        {
+          "fromPin": "6:out0",
+          "toPin": "7:in0",
+          "junctionPoints": [
+            {
+              "x": 460,
+              "y": 220
+            }
+          ]
+        },
+        {
+          "fromPin": "3:port",
+          "toPin": "7:in1",
+          "routePoints": [
+            {
+              "x": 480,
+              "y": 440
+            },
+            {
+              "x": 480,
+              "y": 260
+            }
+          ],
+          "junctionPoints": [
+            {
+              "x": 480,
+              "y": 400
+            }
+          ]
+        },
+        {
+          "fromPin": "9:out0",
+          "toPin": "5:port"
+        },
+        {
+          "fromPin": "7:out0",
+          "toPin": "4:port"
+        },
+        {
+          "fromPin": "8:in0",
+          "toPoint": {
+            "x": 320,
+            "y": 200
+          },
+          "routePoints": [
+            {
+              "x": 320,
+              "y": 280
+            }
+          ]
+        },
+        {
+          "fromPin": "8:in1",
+          "toPoint": {
+            "x": 340,
+            "y": 240
+          },
+          "routePoints": [
+            {
+              "x": 340,
+              "y": 320
+            }
+          ]
+        },
+        {
+          "fromPin": "10:out0",
+          "toPin": "9:in1"
+        },
+        {
+          "fromPin": "8:out0",
+          "toPin": "9:in0"
+        },
+        {
+          "fromPin": "10:in0",
+          "toPoint": {
+            "x": 460,
+            "y": 220
+          },
+          "routePoints": [
+            {
+              "x": 460,
+              "y": 360
+            }
+          ]
+        },
+        {
+          "fromPin": "10:in1",
+          "toPoint": {
+            "x": 480,
+            "y": 400
+          }
+        }
+      ]
+    },
+    {
+      "name": "std_Adder4",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "moduleInstance",
+          "x": 460,
+          "y": 220,
+          "rotation": 0,
+          "moduleName": "std_FullAdder"
+        },
+        {
+          "id": 2,
+          "type": "moduleInstance",
+          "x": 460,
+          "y": 380,
+          "rotation": 0,
+          "moduleName": "std_FullAdder"
+        },
+        {
+          "id": 3,
+          "type": "moduleInstance",
+          "x": 460,
+          "y": 60,
+          "rotation": 0,
+          "moduleName": "std_FullAdder"
+        },
+        {
+          "id": 4,
+          "type": "moduleInstance",
+          "x": 460,
+          "y": -100,
+          "rotation": 0,
+          "moduleName": "std_FullAdder"
+        },
+        {
+          "id": 5,
+          "type": "port",
+          "x": 120,
+          "y": -120,
+          "rotation": 0,
+          "name": "A0",
+          "direction": "input"
+        },
+        {
+          "id": 6,
+          "type": "port",
+          "x": 120,
+          "y": 40,
+          "rotation": 0,
+          "name": "A1",
+          "direction": "input"
+        },
+        {
+          "id": 7,
+          "type": "port",
+          "x": 120,
+          "y": 200,
+          "rotation": 0,
+          "name": "A2",
+          "direction": "input"
+        },
+        {
+          "id": 8,
+          "type": "port",
+          "x": 120,
+          "y": 360,
+          "rotation": 0,
+          "name": "A3",
+          "direction": "input"
+        },
+        {
+          "id": 9,
+          "type": "port",
+          "x": 120,
+          "y": -40,
+          "rotation": 0,
+          "name": "B0",
+          "direction": "input"
+        },
+        {
+          "id": 10,
+          "type": "port",
+          "x": 120,
+          "y": 120,
+          "rotation": 0,
+          "name": "B1",
+          "direction": "input"
+        },
+        {
+          "id": 11,
+          "type": "port",
+          "x": 120,
+          "y": 280,
+          "rotation": 0,
+          "name": "B2",
+          "direction": "input"
+        },
+        {
+          "id": 12,
+          "type": "port",
+          "x": 120,
+          "y": 440,
+          "rotation": 0,
+          "name": "B3",
+          "direction": "input"
+        },
+        {
+          "id": 13,
+          "type": "port",
+          "x": 120,
+          "y": -200,
+          "rotation": 0,
+          "name": "Cin",
+          "direction": "input"
+        },
+        {
+          "id": 14,
+          "type": "port",
+          "x": 660,
+          "y": -120,
+          "rotation": 0,
+          "name": "S0",
+          "direction": "output"
+        },
+        {
+          "id": 15,
+          "type": "port",
+          "x": 660,
+          "y": 40,
+          "rotation": 0,
+          "name": "S1",
+          "direction": "output"
+        },
+        {
+          "id": 16,
+          "type": "port",
+          "x": 660,
+          "y": 200,
+          "rotation": 0,
+          "name": "S2",
+          "direction": "output"
+        },
+        {
+          "id": 17,
+          "type": "port",
+          "x": 660,
+          "y": 360,
+          "rotation": 0,
+          "name": "S3",
+          "direction": "output"
+        },
+        {
+          "id": 18,
+          "type": "port",
+          "x": 660,
+          "y": 520,
+          "rotation": 0,
+          "name": "Cout",
+          "direction": "output"
+        }
+      ],
+      "notes": [],
+      "wires": [
+        {
+          "fromPin": "5:port",
+          "toPin": "4:A"
+        },
+        {
+          "fromPin": "9:port",
+          "toPin": "4:B"
+        },
+        {
+          "fromPin": "13:port",
+          "toPin": "4:Cin",
+          "routePoints": [
+            {
+              "x": 440,
+              "y": -160
+            },
+            {
+              "x": 440,
+              "y": -40
+            }
+          ]
+        },
+        {
+          "fromPin": "6:port",
+          "toPin": "3:A"
+        },
+        {
+          "fromPin": "10:port",
+          "toPin": "3:B"
+        },
+        {
+          "fromPin": "7:port",
+          "toPin": "1:A"
+        },
+        {
+          "fromPin": "11:port",
+          "toPin": "1:B"
+        },
+        {
+          "fromPin": "8:port",
+          "toPin": "2:A"
+        },
+        {
+          "fromPin": "12:port",
+          "toPin": "2:B"
+        },
+        {
+          "fromPoint": {
+            "x": 420,
+            "y": 20
+          },
+          "toPoint": {
+            "x": 640,
+            "y": 20
+          },
+          "junctionPoints": [
+            {
+              "x": 640,
+              "y": 20
+            },
+            {
+              "x": 420,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "fromPoint": {
+            "x": 420,
+            "y": 180
+          },
+          "toPoint": {
+            "x": 640,
+            "y": 180
+          },
+          "junctionPoints": [
+            {
+              "x": 640,
+              "y": 180
+            },
+            {
+              "x": 420,
+              "y": 180
+            }
+          ]
+        },
+        {
+          "fromPoint": {
+            "x": 640,
+            "y": 340
+          },
+          "toPoint": {
+            "x": 420,
+            "y": 340
+          },
+          "routePoints": [],
+          "junctionPoints": [
+            {
+              "x": 640,
+              "y": 340
+            },
+            {
+              "x": 420,
+              "y": 340
+            }
+          ]
+        },
+        {
+          "fromPin": "4:Cout",
+          "toPoint": {
+            "x": 640,
+            "y": 20
+          }
+        },
+        {
+          "fromPin": "3:Cin",
+          "toPoint": {
+            "x": 420,
+            "y": 20
+          },
+          "routePoints": [
+            {
+              "x": 420,
+              "y": 120
+            }
+          ]
+        },
+        {
+          "fromPin": "3:Cout",
+          "toPoint": {
+            "x": 640,
+            "y": 180
+          }
+        },
+        {
+          "fromPin": "1:Cin",
+          "toPoint": {
+            "x": 420,
+            "y": 180
+          },
+          "routePoints": [
+            {
+              "x": 420,
+              "y": 280
+            }
+          ]
+        },
+        {
+          "fromPin": "1:Cout",
+          "toPoint": {
+            "x": 640,
+            "y": 340
+          }
+        },
+        {
+          "fromPin": "2:Cin",
+          "toPoint": {
+            "x": 420,
+            "y": 340
+          },
+          "routePoints": [
+            {
+              "x": 420,
+              "y": 440
+            }
+          ]
+        },
+        {
+          "fromPin": "2:S",
+          "toPin": "17:port"
+        },
+        {
+          "fromPin": "1:S",
+          "toPin": "16:port"
+        },
+        {
+          "fromPin": "3:S",
+          "toPin": "15:port"
+        },
+        {
+          "fromPin": "4:S",
+          "toPin": "14:port"
+        },
+        {
+          "fromPin": "2:Cout",
+          "toPin": "18:port"
+        }
+      ]
+    }
+  ],
+  "viewport": {
+    "x": 535.8715994335507,
+    "y": 139.1410895455577,
+    "zoom": 0.8928571428571428
+  }
+}

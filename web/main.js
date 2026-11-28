@@ -1,5 +1,8 @@
 import init, { WasmCircuitSim } from "./pkg/strobe.js";
 
+const STDLIB_URL = "./stdlib/std.json";
+const stdlibModuleNames = new Set();
+
 const wasm = await init();
 const canvas = document.getElementById("sim-canvas");
 const ctx = canvas.getContext("2d");
@@ -3192,9 +3195,9 @@ document.getElementById("btn-clock").onclick = () => createClockNode(260, 290);
 document.getElementById("btn-dff").onclick = () => createDffNode(400, 200);
 document.getElementById("btn-dlatch").onclick = () => createDlatchNode(400, 200);
 document.getElementById("btn-jkff").onclick = () => createJkffNode(400, 200);
-document.getElementById("btn-export").onclick = () => {
+document.getElementById("btn-export").onclick = (e) => {
   try {
-    exportCircuitFile();
+    exportCircuitFile(e.shiftKey);
   } catch (error) {
     window.alert(`Export failed: ${error.message}`);
   }
@@ -3229,6 +3232,8 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "?") setHelpOpen(helpPanel.hidden);
   else if (e.key === "Escape" && !helpPanel.hidden) setHelpOpen(false);
 });
+
+await loadStdlib();
 
 // Starter circuit: two switches into an AND gate
 const s1 = createSwitchNode(80, 90);
@@ -3488,16 +3493,15 @@ function serializeCircuitGraph(circuit) {
   };
 }
 
-function exportProjectData() {
+function exportProjectData(includeStdlib = false) {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
     version: 13,
     top: serializeCircuitGraph(rootCircuit),
-    modules: [...modules.values()].map((module) => ({
-      name: module.name,
-      ...serializeCircuitGraph(module),
-    })),
+    modules: [...modules.values()]
+      .filter((module) => includeStdlib || !stdlibModuleNames.has(module.name))
+      .map((module) => ({ name: module.name, ...serializeCircuitGraph(module) })),
     viewport: { ...rootCircuit.viewport },
   };
 }
@@ -3881,7 +3885,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
   };
 }
 
-function readCircuitProject(data) {
+function readCircuitProject(data, externalModules = modules) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
@@ -3895,6 +3899,11 @@ function readCircuitProject(data) {
   }
   const rawModulesByName = new Map();
   const modulePortSpecs = new Map();
+
+  for (const [name, module] of externalModules) {
+    modulePortSpecs.set(name, getModulePortSpecs(module));
+  }
+
   for (const rawModule of rawModules) {
     if (
       !rawModule ||
@@ -3937,7 +3946,10 @@ function readCircuitProject(data) {
     for (const node of rawModule.nodes) {
       if (node?.type !== "moduleInstance") continue;
       if (!rawModulesByName.has(node.moduleName)) {
-        throw new Error(`Module '${name}' references unknown module '${node.moduleName}'`);
+        if (!externalModules.has(node.moduleName)) {
+          throw new Error(`Module '${name}' references unknown module '${node.moduleName}'`);
+        }
+        continue;
       }
       checkModuleHierarchy(node.moduleName);
     }
@@ -3967,7 +3979,7 @@ function readCircuitProject(data) {
   ) {
     throw new Error("Circuit file has an invalid viewport");
   }
-  flattenCircuitGraph(top, parsedModules);
+  flattenCircuitGraph(top, new Map([...externalModules, ...parsedModules]));
   return { top, modules: parsedModules, viewport };
 }
 
@@ -4074,6 +4086,10 @@ function cloneCircuitGraph(source, idForNode, moduleNames, portSpecs, offsetX = 
   };
 }
 
+function moduleSignature(graph) {
+  return JSON.stringify(serializeCircuitGraph(graph));
+}
+
 function appendCircuitProject(project) {
   if (editingModuleName) {
     throw new Error("Finish editing the current module before importing a project");
@@ -4084,16 +4100,44 @@ function appendCircuitProject(project) {
   if (nextNodeId + project.top.nodes.length - 1 > MAX_U32 - SWITCH_DRIVER_BASE) {
     throw new Error("No more component IDs are available");
   }
-  if (modules.size + project.modules.size > MAX_MODULES) {
-    throw new Error(`The workspace cannot contain more than ${MAX_MODULES} modules`);
-  }
   if (rootCircuit.notes.length + project.top.notes.length > MAX_NOTES) {
     throw new Error(`The workspace cannot contain more than ${MAX_NOTES} notes`);
+  }
+
+  // Modules identical to ones already loaded are reused, not re-imported.
+  const identical = new Set();
+  for (const [name, source] of project.modules) {
+    const existing = modules.get(name);
+    if (existing && moduleSignature(existing) === moduleSignature(source)) {
+      identical.add(name);
+    }
+  }
+  // A module is only reusable if everything it instantiates from this file is too.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const name of [...identical]) {
+      const dependsOnNew = project.modules
+        .get(name)
+        .nodes.some(
+          (node) =>
+            node.type === "moduleInstance" &&
+            project.modules.has(node.moduleName) &&
+            !identical.has(node.moduleName)
+        );
+      if (dependsOnNew) {
+        identical.delete(name);
+        changed = true;
+      }
+    }
   }
 
   const moduleNames = new Map();
   const reservedNames = new Set(modules.keys());
   for (const name of project.modules.keys()) {
+    if (identical.has(name)) {
+      moduleNames.set(name, name);
+      continue;
+    }
     let importedName = name;
     let suffix = 2;
     while (reservedNames.has(importedName)) importedName = `${name}_imported${suffix++}`;
@@ -4114,18 +4158,10 @@ function appendCircuitProject(project) {
 
   const stagedModules = new Map();
   for (const [sourceName, source] of project.modules) {
+    if (identical.has(sourceName)) continue;
     const name = moduleNames.get(sourceName);
-    const graph = cloneCircuitGraph(
-      source,
-      (node) => node.id,
-      moduleNames,
-      portSpecs
-    );
-    stagedModules.set(name, {
-      name,
-      ...graph,
-      viewport: source.viewport,
-    });
+    const graph = cloneCircuitGraph(source, (node) => node.id, moduleNames, portSpecs);
+    stagedModules.set(name, { name, ...graph, viewport: source.viewport });
   }
 
   let offsetX = 0;
@@ -4206,6 +4242,35 @@ async function importCircuitFile(file) {
   const data = JSON.parse(await file.text());
   const project = readCircuitProject(data);
   appendCircuitProject(project);
+}
+
+async function loadStdlib(url = STDLIB_URL) {
+  if (stdlibModuleNames.size > 0) return; // already loaded; avoids _imported2 renames
+  try {
+    const response = await fetch(url, { cache: "no-cache" });
+    if (response.status === 404) return; // no stdlib is fine
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const text = await response.text();
+    if (text.length > MAX_PROJECT_BYTES) {
+      throw new Error("stdlib file is larger than 1 MiB");
+    }
+
+    const project = readCircuitProject(JSON.parse(text));
+
+    // The stdlib contributes modules only. Drop any top-level circuit it carries.
+    project.top = { nodes: [], wires: [], notes: [], nextNodeId: 1, nextNoteId: 1 };
+
+    const before = new Set(modules.keys());
+    appendCircuitProject(project);
+    for (const name of modules.keys()) {
+      if (!before.has(name)) stdlibModuleNames.add(name);
+    }
+    statusMessage = `Loaded stdlib: ${stdlibModuleNames.size} modules`;
+  } catch (error) {
+    console.warn("Could not load stdlib:", error);
+    statusMessage = `Stdlib not loaded: ${error.message}`;
+  }
 }
 
 function drawGateSymbol(node) {
