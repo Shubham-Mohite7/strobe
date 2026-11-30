@@ -1,4 +1,5 @@
 import init, { WasmCircuitSim } from "./pkg/strobe.js";
+import { verilogToProject, VerilogError } from "./verilog-import.js";
 
 const STDLIB_URL = "./stdlib/std.json";
 const stdlibModuleNames = new Set();
@@ -4992,6 +4993,74 @@ function appendCircuitProject(project) {
   statusMessage = `Imported ${stagedTop.nodes.length} components and ${stagedModules.size} modules`;
   scheduleCommit();
 }
+
+async function importVerilogFile(file) {
+  if (!file) return;
+
+  const text = await file.text();
+
+  try {
+    const knownModules =
+      typeof stdlibModuleNames !== "undefined" ? stdlibModuleNames : undefined;
+    const options = knownModules ? { knownModules } : {};
+
+    // Convert Verilog text into a Strobe project object
+    const { data: projectData, warnings } = verilogToProject(text, options);
+
+    if (Array.isArray(warnings) && warnings.length > 0) {
+      console.warn("Verilog import warnings:\n" + warnings.join("\n"));
+    }
+
+    // Validate and load project structure using Strobe's core project reader
+    const project = readCircuitProject(projectData, stdlibOnly());
+
+    // Append the imported Verilog circuit and its modules to the current workspace
+    appendCircuitProject(project);
+
+    if (typeof statusMessage !== "undefined") {
+      statusMessage = `Successfully imported Verilog file: ${file.name}`;
+    }
+    if (typeof scheduleCommit === "function") {
+      scheduleCommit();
+    }
+  } catch (err) {
+    if (typeof VerilogError !== "undefined" && err instanceof VerilogError) {
+      const message = `Verilog Import Error (Line ${err.line ?? "?"}): ${err.rawMessage ?? err.message}`;
+      if (typeof window.assert === "function") {
+        window.assert(false, message);
+      } else {
+        window.alert(message);
+      }
+    } else {
+      window.alert(`Import failed: ${err?.message ?? String(err)}`);
+    }
+    throw err;
+  }
+}
+
+const verilogFileInput = document.createElement("input");
+verilogFileInput.type = "file";
+verilogFileInput.accept = ".v,.verilog";
+verilogFileInput.style.display = "none";
+document.body.appendChild(verilogFileInput);
+
+// Bind to toolbar button with id "btn-import-verilog"
+document.getElementById("btn-import-verilog")?.addEventListener("click", () => {
+  verilogFileInput.click();
+});
+
+verilogFileInput.addEventListener("change", async () => {
+  const file = verilogFileInput.files?.[0];
+  if (!file) return;
+
+  try {
+    await importVerilogFile(file);
+  } catch (error) {
+    console.error(error);
+  } finally {
+    verilogFileInput.value = "";
+  }
+});
 
 function exportCircuitFile() {
   const contents = JSON.stringify(exportProjectData(), null, 2);
