@@ -382,6 +382,8 @@
     </aside>
 
     <div id="toolbar" role="toolbar" aria-label="Simulation controls">
+      <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="btn-redo" type="button" title="Redo (Ctrl+Shift+Z)">Redo</button>
       <div class="control-group" aria-label="Reusable modules">
         <button id="btn-new-module" title="Create a reusable module">New module</button>
         <select id="sel-module" aria-label="Module library">
@@ -425,6 +427,7 @@
         <button id="btn-export-verilog" title="Export the circuit to a Verilog file">Verilog</button>
         <button id="btn-import" title="Import a circuit from a JSON file">Import</button>
         <input id="file-import" type="file" accept=".json,application/json" hidden />
+        <button id="btn-share" type="button" title="Copy link (Shift = embed code)">Share</button>
       </div>
       <span id="hud"></span>
       <button id="btn-help" title="Show shortcuts and tips (?)" aria-expanded="false" aria-controls="help-panel">?</button>

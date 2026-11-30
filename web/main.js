@@ -1773,6 +1773,395 @@ function showMiniMenu(x, y, items) {
 }
 
 // ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+const stdlibOnly = () =>
+  new Map([...modules].filter(([name]) => stdlibModuleNames.has(name)));
+
+function downloadText(filename, text, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function toggleSwitch(node) {
+  const previous = node.value;
+  node.value = node.value === STATE_ONE ? STATE_ZERO : STATE_ONE;
+  recordInput(node, previous, node.value);
+  sim.drive_input(0n, node.driverId, node.pins[0].netId, node.value);
+}
+
+// Replaces the whole workspace (everything except the stdlib modules).
+let restoring = false;
+function installProject(project, { viewport = false, keepSwitches = null } = {}) {
+  restoring = true;
+  try {
+    editingModuleName = null;
+    activeCircuit = rootCircuit;
+    Object.assign(rootCircuit, {
+      nodes: project.top.nodes,
+      wires: project.top.wires,
+      notes: project.top.notes,
+      nextNodeId: project.top.nextNodeId,
+      nextNoteId: project.top.nextNoteId,
+    });
+    nodes = rootCircuit.nodes;
+    wires = rootCircuit.wires;
+    notes = rootCircuit.notes;
+    nextNodeId = rootCircuit.nextNodeId;
+    nextNoteId = rootCircuit.nextNoteId;
+
+    for (const name of [...modules.keys()]) {
+      if (!stdlibModuleNames.has(name)) modules.delete(name);
+    }
+    for (const [name, module] of project.modules) modules.set(name, module);
+
+    if (viewport) {
+      rootCircuit.viewport = { ...project.viewport };
+      Object.assign(camera, project.viewport);
+    }
+    if (keepSwitches) {
+      for (const node of nodes) {
+        if (node.type === "switch" && keepSwitches.has(node.id)) {
+          node.value = keepSwitches.get(node.id);
+        }
+      }
+    }
+
+    selectedWireIndices.clear();
+    clearNodeSelection();
+    selectedNoteId = null;
+    wireDrawingDraft = null;
+    interaction.mode = "idle";
+    interaction.dragNode = null;
+    interaction.dragNote = null;
+    interaction.wireStart = null;
+    interaction.branchSource = null;
+    if (interaction.heldButton) {
+      interaction.heldButton.pressed = false;
+      interaction.heldButton = null;
+    }
+    inputLog.clear();
+    rewound = false;
+
+    recomputeNets();
+    rebuildWasmAndDriveSwitches();
+    updateModuleControls();
+  } finally {
+    restoring = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Undo / redo (snapshot history)
+// ---------------------------------------------------------------------------
+const HIST = { undo: [], redo: [], current: null };
+const HIST_MAX_STEPS = 100;
+const HIST_MAX_CHARS = 50_000_000;
+
+// The key ignores viewport and switch values, so panning and toggling
+// switches don't create undo steps.
+function snapshotProject() {
+  const data = exportProjectData();
+  delete data.viewport;
+  for (const graph of [data.top, ...data.modules]) {
+    for (const node of graph.nodes) if (node.type === "switch") node.value = 0;
+  }
+  return JSON.stringify(data);
+}
+
+function updateHistoryButtons() {
+  const undoButton = document.getElementById("btn-undo");
+  const redoButton = document.getElementById("btn-redo");
+  if (undoButton) undoButton.disabled = HIST.undo.length === 0;
+  if (redoButton) redoButton.disabled = HIST.redo.length === 0;
+}
+
+function resetHistory() {
+  HIST.undo.length = 0;
+  HIST.redo.length = 0;
+  HIST.current = editingModuleName ? null : snapshotProject();
+  updateHistoryButtons();
+}
+
+function commitHistory() {
+  if (editingModuleName || restoring) return;
+  let key;
+  try {
+    key = snapshotProject();
+  } catch {
+    return;
+  }
+  if (HIST.current === null) {
+    HIST.current = key;
+    return;
+  }
+  if (key === HIST.current) return;
+  HIST.undo.push(HIST.current);
+  HIST.current = key;
+  HIST.redo.length = 0;
+  let total = HIST.undo.reduce((sum, s) => sum + s.length, 0);
+  while (HIST.undo.length > HIST_MAX_STEPS || (total > HIST_MAX_CHARS && HIST.undo.length > 1)) {
+    total -= HIST.undo.shift().length;
+  }
+  updateHistoryButtons();
+}
+
+let commitTimer = 0;
+function scheduleCommit() {          // runs after every other handler for this event
+  clearTimeout(commitTimer);
+  commitTimer = setTimeout(commitHistory, 0);
+}
+
+function stepHistory(from, to, label) {
+  if (editingModuleName) {
+    statusMessage = "Finish editing the module before using undo/redo";
+    return;
+  }
+  commitHistory();                   // flush any pending edit first
+  if (from.length === 0) return;
+  const target = from.pop();
+  to.push(HIST.current);
+  HIST.current = target;
+  const keepSwitches = new Map(
+    rootCircuit.nodes.filter((n) => n.type === "switch").map((n) => [n.id, n.value])
+  );
+  try {
+    installProject(readCircuitProject(JSON.parse(target), stdlibOnly()), { keepSwitches });
+    statusMessage = `${label} (${from.length} more)`;
+  } catch (error) {
+    statusMessage = `${label} failed: ${error.message}`;
+  }
+  updateHistoryButtons();
+}
+const undo = () => stepHistory(HIST.undo, HIST.redo, "Undo");
+const redo = () => stepHistory(HIST.redo, HIST.undo, "Redo");
+
+canvas.addEventListener("pointerup", scheduleCommit);
+canvas.addEventListener("pointercancel", scheduleCommit);
+canvas.addEventListener("dblclick", scheduleCommit);
+document.addEventListener("click", scheduleCommit);   // toolbar buttons and dialogs
+window.addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLElement && e.target.matches("input, select, textarea")) return;
+  const cmd = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (cmd && key === "z") {
+    e.preventDefault();
+    if (e.shiftKey) redo(); else undo();
+    return;
+  }
+  if (cmd && key === "y") {
+    e.preventDefault();
+    redo();
+    return;
+  }
+  if (!["shift", "control", "alt", "meta"].includes(key)) scheduleCommit();
+});
+document.getElementById("btn-undo")?.addEventListener("click", undo);
+document.getElementById("btn-redo")?.addEventListener("click", redo);
+
+// ---------------------------------------------------------------------------
+// Share by link (compressed project in the URL hash) + embed mode
+// ---------------------------------------------------------------------------
+async function encodeShare(text) {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function decodeShare(text) {
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  const reader = new Blob([bytes])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"))
+    .getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_PROJECT_BYTES) {          // guards against decompression bombs
+      await reader.cancel();
+      throw new Error("Shared circuit is larger than 1 MiB");
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    window.prompt("Copy this:", text);
+    return false;
+  }
+}
+
+async function shareCircuit(e) {
+  try {
+    const hash = await encodeShare(JSON.stringify(exportProjectData()));
+    const base = location.href.split(/[?#]/)[0];
+    const url = `${base}${e.shiftKey ? "?embed" : ""}#c=${hash}`;
+    const text = e.shiftKey
+      ? `<iframe src="${url}" width="900" height="560" style="border:0" loading="lazy"></iframe>`
+      : url;
+    const copied = await copyText(text);
+    statusMessage =
+      `${e.shiftKey ? "Embed code" : "Link"} ${copied ? "copied" : "ready"} ` +
+      `(${url.length.toLocaleString()} chars)` +
+      (url.length > 8000 ? " — long links may be cut off by chat apps" : "");
+  } catch (error) {
+    window.alert(`Share failed: ${error.message}`);
+  }
+}
+document.getElementById("btn-share")?.addEventListener("click", shareCircuit);
+
+async function loadFromHash(confirmReplace = false) {
+  const match = /^#c=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (!match) return;
+  try {
+    const data = JSON.parse(await decodeShare(match[1]));
+    const project = readCircuitProject(data, stdlibOnly());   // same validation as file import
+    if (
+      confirmReplace &&
+      HIST.undo.length > 0 &&
+      !window.confirm("Replace your current circuit with the shared one?")
+    ) {
+      return;
+    }
+    installProject(project, { viewport: true });
+    resetHistory();
+    statusMessage = "Loaded shared circuit";
+  } catch (error) {
+    console.warn("Could not load shared circuit:", error);
+    statusMessage = `Could not load shared circuit: ${error.message}`;
+  }
+}
+window.addEventListener("hashchange", () => loadFromHash(true));
+
+// ?embed => read-only viewer: pan, zoom, toggle switches and buttons, play/pause/step.
+const EMBED = new URLSearchParams(location.search).has("embed");
+const EMBED_KEEP = new Set(["btn-play", "btn-step", "btn-next-ev", "sel-speed", "btn-wave"]);
+function enterEmbedMode() {
+  for (const el of document.querySelectorAll("button, select, input, #diagnostics, #help-panel")) {
+    if (EMBED_KEEP.has(el.id) || waveDrawer.contains(el)) continue;
+    el.style.display = "none";
+  }
+  let drag = null;
+  let heldButton = null;
+  // Capture-phase listeners run first and stop the editing handlers from seeing the event.
+  canvas.addEventListener("pointerdown", (e) => {
+    e.stopImmediatePropagation();
+    const { sx, sy } = getCanvasPointer(e);
+    const world = screenToWorld(sx, sy);
+    const node = hitTestNode(world.x, world.y);
+    canvas.setPointerCapture(e.pointerId);
+    if (node?.type === "switch") toggleSwitch(node);
+    else if (node?.type === "button") { setButtonPressed(node, true); heldButton = node; }
+    else drag = { sx, sy };
+  }, true);
+  canvas.addEventListener("pointermove", (e) => {
+    e.stopImmediatePropagation();
+    if (!drag) return;
+    const { sx, sy } = getCanvasPointer(e);
+    camera.x += sx - drag.sx;
+    camera.y += sy - drag.sy;
+    drag = { sx, sy };
+  }, true);
+  const end = (e) => {
+    e.stopImmediatePropagation();
+    drag = null;
+    if (heldButton) { setButtonPressed(heldButton, false); heldButton = null; }
+  };
+  canvas.addEventListener("pointerup", end, true);
+  canvas.addEventListener("pointercancel", end, true);
+  canvas.addEventListener("dblclick", (e) => e.stopImmediatePropagation(), true);
+  window.addEventListener("keydown", (e) => {
+    if (e.key.toLowerCase() !== "l") e.stopImmediatePropagation();  // L still toggles the waveform
+  }, true);
+}
+
+// ---------------------------------------------------------------------------
+// VCD export (opens in GTKWave, Surfer, etc.)
+// ---------------------------------------------------------------------------
+const VCD_CHAR = ["0", "1", "x", "z"];
+
+function vcdId(index) {                       // bijective base-94 over printable ASCII
+  let id = "";
+  do {
+    id = String.fromCharCode(33 + (index % 94)) + id;
+    index = Math.floor(index / 94) - 1;
+  } while (index >= 0);
+  return id;
+}
+
+function exportVcdText() {
+  if (watched.length === 0) throw new Error("Add signals to the waveform first");
+  const used = new Set();
+  const signals = watched.map((s, i) => {
+    let name = s.label.replace(/[^A-Za-z0-9_]/g, "_");
+    while (used.has(name)) name += "_";
+    used.add(name);
+    return { name, id: vcdId(i), events: s.events };
+  });
+
+  const out = [
+    "$date", `  ${new Date().toISOString()}`, "$end",
+    "$version Strobe $end",
+    "$timescale 1 ns $end",                   // 1 simulator tick = 1 ns in the file
+    "$scope module top $end",
+    ...signals.map((s) => `$var wire 1 ${s.id} ${s.name} $end`),
+    "$upscope $end",
+    "$enddefinitions $end",
+    "#0",
+    "$dumpvars",
+    ...signals.map((s) => `z${s.id}`),        // nets start floating
+    "$end",
+  ];
+
+  const changes = [];
+  for (const s of signals) for (const ev of s.events) changes.push({ t: ev.t, id: s.id, v: ev.v });
+  changes.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+
+  let current = 0n;
+  for (const c of changes) {
+    if (c.t !== current) { out.push(`#${c.t}`); current = c.t; }
+    out.push(`${VCD_CHAR[c.v]}${c.id}`);
+  }
+  const end = sim.now();
+  if (end > current) out.push(`#${end}`);     // so viewers show the full run length
+  return out.join("\n") + "\n";
+}
+
+const vcdButton = document.createElement("button");
+vcdButton.id = "wave-vcd";
+vcdButton.type = "button";
+vcdButton.textContent = "VCD";
+vcdButton.title = "Export watched signals as a .vcd file";
+waveDrawer.querySelector("#wave-info").before(vcdButton);
+vcdButton.onclick = () => {
+  try {
+    downloadText("strobe-trace.vcd", exportVcdText());
+  } catch (error) {
+    statusMessage = error.message;
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Hit-Testing
 // ---------------------------------------------------------------------------
 function getPinWorldPos(node, pin) {
@@ -3614,6 +4003,9 @@ wires.push({ fromPin: s2.pins[0], toPin: g1.pins[1], netId: s2.pins[0].netId });
 unifyNets(s2.pins[0].netId, g1.pins[1].netId);
 rebuildWasmAndDriveSwitches();
 updateModuleControls();
+if (EMBED) enterEmbedMode();
+await loadFromHash();
+resetHistory();
 
 // ---------------------------------------------------------------------------
 // Rendering Loop
@@ -4589,6 +4981,7 @@ function appendCircuitProject(project) {
   interaction.wireStart = null;
   rebuildWasmAndDriveSwitches();
   statusMessage = `Imported ${stagedTop.nodes.length} components and ${stagedModules.size} modules`;
+  scheduleCommit();
 }
 
 function exportCircuitFile() {
