@@ -8,6 +8,94 @@
   },
   "modules": [
     {
+      "name": "std_TFF",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "jkff",
+          "x": 500,
+          "y": 220,
+          "rotation": 0,
+          "risingEdge": true,
+          "delay": "1"
+        },
+        {
+          "id": 4,
+          "type": "port",
+          "x": 240,
+          "y": 260,
+          "rotation": 0,
+          "name": "CLK",
+          "direction": "input"
+        },
+        {
+          "id": 5,
+          "type": "port",
+          "x": 640,
+          "y": 220,
+          "rotation": 0,
+          "name": "Q",
+          "direction": "output"
+        },
+        {
+          "id": 6,
+          "type": "port",
+          "x": 640,
+          "y": 300,
+          "rotation": 0,
+          "name": "Q_",
+          "direction": "output"
+        },
+        {
+          "id": 7,
+          "type": "port",
+          "x": 240,
+          "y": 180,
+          "rotation": 0,
+          "name": "T",
+          "direction": "input"
+        }
+      ],
+      "notes": [],
+      "wires": [
+        {
+          "fromPin": "4:port",
+          "toPin": "1:clk_in"
+        },
+        {
+          "fromPin": "1:q_out",
+          "toPin": "5:port"
+        },
+        {
+          "fromPin": "1:q_bar_out",
+          "toPin": "6:port"
+        },
+        {
+          "fromPin": "7:port",
+          "toPin": "1:j_in",
+          "junctionPoints": [
+            {
+              "x": 460,
+              "y": 240
+            }
+          ]
+        },
+        {
+          "fromPin": "1:k_in",
+          "toPoint": {
+            "x": 460,
+            "y": 240
+          },
+          "routePoints": [
+            {
+              "x": 460,
+              "y": 260
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "std_DeMux1to4",
       "nodes": [
         {

@@ -893,12 +893,8 @@ function updateModuleControls() {
   document.getElementById("btn-remove-module").disabled =
     editing || !modules.has(select.value);
   document.getElementById("btn-new-module").hidden = editing;
-  document.getElementById("btn-edit-module").hidden = editing;
-  document.getElementById("btn-remove-module").hidden = editing;
-  document.getElementById("btn-finish-module").hidden = !editing;
-  document.getElementById("btn-port-input").hidden = !editing;
-  document.getElementById("btn-port-output").hidden = !editing;
-  document.getElementById("btn-port-inout").hidden = !editing;
+  document.getElementById("module-library-controls").hidden = editing;
+  document.getElementById("module-edit-controls").hidden = !editing;
 }
 
 function activateCircuit(circuit, moduleName = null) {
@@ -1964,6 +1960,19 @@ window.addEventListener("keydown", (e) => {
 });
 document.getElementById("btn-undo")?.addEventListener("click", undo);
 document.getElementById("btn-redo")?.addEventListener("click", redo);
+document.getElementById("btn-share-embed")
+  ?.addEventListener("click", () => shareCircuit({ shiftKey: true }));
+
+const fileMenu = document.getElementById("file-menu");
+document.addEventListener("pointerdown", (e) => {
+  if (!fileMenu.contains(e.target)) fileMenu.open = false;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") fileMenu.open = false;
+});
+fileMenu.addEventListener("click", (e) => {
+  if (e.target.closest(".menu-panel button")) fileMenu.open = false;
+});
 
 // ---------------------------------------------------------------------------
 // Share by link (compressed project in the URL hash) + embed mode
@@ -2057,7 +2066,7 @@ window.addEventListener("hashchange", () => loadFromHash(true));
 const EMBED = new URLSearchParams(location.search).has("embed");
 const EMBED_KEEP = new Set(["btn-play", "btn-step", "btn-next-ev", "sel-speed", "btn-wave"]);
 function enterEmbedMode() {
-  for (const el of document.querySelectorAll("button, select, input, #diagnostics, #help-panel")) {
+  for (const el of document.querySelectorAll("button, select, input, summary, #diagnostics, #help-panel")) {
     if (EMBED_KEEP.has(el.id) || waveDrawer.contains(el)) continue;
     el.style.display = "none";
   }

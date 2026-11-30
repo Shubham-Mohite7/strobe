@@ -72,12 +72,19 @@
       }
 
       /* ---------- Top toolbar ---------- */
-      #toolbar {
+      #top-stack {
         position: fixed;
         top: 16px;
         left: calc(var(--palette-w) + 32px);
         right: 16px;
         z-index: 10;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        pointer-events: none; /* empty areas must not block canvas clicks */
+      }
+      #toolbar {
+        pointer-events: auto;
         display: flex;
         flex-wrap: wrap;
         gap: 4px 20px;
@@ -107,6 +114,14 @@
         color: var(--gold-dim);
         margin: 0 6px 0 0;
       }
+      /* Wrappers that swap between library controls and module-edit controls */
+      .module-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+      }
+      .module-controls[hidden] { display: none; }
       button {
         background: transparent;
         color: var(--text);
@@ -224,15 +239,39 @@
       }
 
       /* ---------- HUD ---------- */
+      #sub-bar {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      #selection-bar {
+        pointer-events: auto;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px 8px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        backdrop-filter: blur(12px);
+      }
+      /* Hide the whole bar when every button inside is hidden */
+      #selection-bar:not(:has(button:not([hidden]))) { display: none; }
+
       #hud {
-        flex: 1 1 220px;
-        min-width: 180px;
+        margin-left: auto;
+        max-width: 60%;
+        padding: 4px 8px;
+        background: var(--surface);
+        border-radius: 4px;
         font-size: 11px;
         letter-spacing: 0.06em;
         color: var(--text-dim);
         text-align: right;
         font-variant-numeric: tabular-nums;
+        pointer-events: none;
       }
+      #hud:empty { display: none; }
 
       #btn-help {
         width: 28px;
@@ -241,6 +280,7 @@
         border-color: var(--line);
         border-radius: 50%;
         color: var(--text-dim);
+        margin-left: auto;
       }
       #btn-help[aria-expanded="true"] {
         color: var(--gold-bright);
@@ -318,21 +358,55 @@
         color: #f08a80;
       }
 
+      .menu { position: relative; }
+      .menu > summary {
+        list-style: none;
+        cursor: pointer;
+        padding: 6px 10px;
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        border: 1px solid transparent;
+        border-radius: 3px;
+        user-select: none;
+      }
+      .menu > summary::-webkit-details-marker { display: none; }
+      .menu > summary::after { content: " ▾"; color: var(--gold-dim); }
+      .menu > summary:hover,
+      .menu[open] > summary {
+        color: var(--gold-bright);
+        border-color: var(--gold-dim);
+        background: rgba(212, 175, 55, 0.06);
+      }
+      .menu > summary:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+      .menu-panel {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        z-index: 20;
+        min-width: 170px;
+        display: grid;
+        padding: 4px;
+        background: #0a0a0a;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+      }
+      .menu-panel button { text-align: left; white-space: nowrap; }
+      .menu-panel hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+
       canvas { display: block; width: 100vw; height: 100vh; }
 
       @media (max-width: 600px) {
         :root { --palette-w: 130px; }
         #palette { top: 8px; left: 8px; bottom: 8px; padding: 6px; }
-        #toolbar {
+        #top-stack {
           top: 8px;
           left: calc(var(--palette-w) + 16px);
           right: 8px;
-          padding: 8px;
-          gap: 4px 10px;
         }
+        #toolbar { padding: 8px; gap: 4px 10px; }
+        #hud { max-width: 100%; }
         .control-group { padding-right: 10px; }
         button { padding: 6px 8px; }
-        #hud { flex-basis: 100%; text-align: left; }
         #diagnostics {
           left: calc(var(--palette-w) + 16px);
           bottom: 8px;
@@ -375,62 +449,78 @@
         <button id="btn-memory" title="Add configurable RAM">RAM</button>
       </details>
       <details open>
-        <summary>Library</summary>
+        <summary>Primitives</summary>
         <button id="btn-half-adder" title="Add a half adder module">Half adder</button>
         <button id="btn-mux" title="Add a 2:1 multiplexer module">2:1 MUX</button>
       </details>
     </aside>
-
-    <div id="toolbar" role="toolbar" aria-label="Simulation controls">
-      <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
-      <button id="btn-redo" type="button" title="Redo (Ctrl+Shift+Z)">Redo</button>
-      <div class="control-group" aria-label="Reusable modules">
-        <button id="btn-new-module" title="Create a reusable module">New module</button>
-        <select id="sel-module" aria-label="Module library">
-          <option value="">Module library</option>
-        </select>
-        <button id="btn-edit-module" title="Edit the selected module" disabled>Edit</button>
-        <button id="btn-add-module" title="Add the selected module to the schematic" disabled>Add module</button>
-        <button id="btn-remove-module" title="Remove the selected module" disabled>Remove module</button>
-        <button id="btn-finish-module" title="Finish editing this module" hidden>Done</button>
-        <button id="btn-port-input" title="Add an input port" hidden>Input</button>
-        <button id="btn-port-output" title="Add an output port" hidden>Output</button>
-        <button id="btn-port-inout" title="Add an inout port" hidden>Inout</button>
+    <div id="top-stack">
+      <div id="toolbar" role="toolbar" aria-label="Simulation controls">
+        <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+        <button id="btn-redo" type="button" title="Redo (Ctrl+Shift+Z)">Redo</button>
+        <div class="control-group" aria-label="Reusable modules">
+          <select id="sel-module" aria-label="My modules">
+            <option value="">My modules</option>
+          </select>
+          <button id="btn-add-module" title="Add the selected module to the schematic" disabled>Add module</button>
+          <span id="module-library-controls" class="module-controls">
+            <button id="btn-new-module" title="Create a reusable module">New module</button>
+            <button id="btn-edit-module" title="Edit the selected module" disabled>Edit</button>
+            <button id="btn-remove-module" title="Remove the selected module" disabled>Remove module</button>
+          </span>
+          <span id="module-edit-controls" class="module-controls" hidden>
+            <button id="btn-finish-module" title="Finish editing this module">Done</button>
+            <button id="btn-port-input" title="Add an input port">Input</button>
+            <button id="btn-port-output" title="Add an output port">Output</button>
+            <button id="btn-port-inout" title="Add an inout port">Inout</button>
+          </span>
+        </div>
+        <div class="control-group" aria-label="Simulation playback">
+          <span class="group-label">Run</span>
+          <button id="btn-play">Pause</button>
+          <button id="btn-step">+1 Tick</button>
+          <button id="btn-next-ev">Next Event</button>
+          <button id="btn-wave" type="button">Waveform</button>
+          <label class="group-label" for="sel-speed" style="margin-left:8px;">Speed</label>
+          <select id="sel-speed">
+            <option value="2">Slow (2/s)</option>
+            <option value="10" selected>Normal (10/s)</option>
+            <option value="60">Fast (60/s)</option>
+          </select>
+        </div>
+        <div class="control-group" aria-label="Edit schematic">
+          <button id="btn-wire" title="Toggle grid-snapped wire drawing mode" aria-pressed="false">Wire tool</button>
+          <button id="btn-parallel" title="Draw a branch between existing wires" aria-pressed="false">Parallel</button>
+          <button id="btn-wire-45" title="Draw wires with 45° and 90° segments; click bends, click a pin to connect, Enter or double-click to finish" aria-pressed="false">45° routing</button>
+        </div>
+        <div class="control-group" aria-label="Circuit files">
+          <details id="file-menu" class="menu">
+            <summary>File</summary>
+            <div class="menu-panel" role="menu">
+              <button id="btn-import" role="menuitem">Import JSON…</button>
+              <button id="btn-export" role="menuitem">Export JSON</button>
+              <button id="btn-export-verilog" role="menuitem">Export Verilog</button>
+              <hr />
+              <button id="btn-share" role="menuitem">Copy share link</button>
+              <button id="btn-share-embed" role="menuitem">Copy embed code</button>
+            </div>
+          </details>
+          <input id="file-import" type="file" accept=".json,application/json" hidden />
+        </div>
+        <div id="sub-bar">
+          <div id="selection-bar" role="toolbar" aria-label="Selection actions">
+            <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" hidden>Rotate ↶</button>
+            <button id="btn-rotate-cw" title="Rotate the selected component clockwise" hidden>Rotate ↷</button>
+            <button id="btn-add-input" title="Add an input to the selected AND, OR, or XOR gate" hidden>+ input</button>
+            <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" hidden>Edit RAM</button>
+            <button id="btn-bundle" title="Group two or more selected wires as a visual bus" hidden>Bundle wires</button>
+            <button id="btn-unbundle" title="Remove visual bus grouping from selected wires" hidden>Unbundle</button>
+            <button id="btn-delete" title="Delete the selected wires or component" hidden>Delete selected</button>
+          </div>
+        <span id="hud"></span>
+        <button id="btn-help" title="Show shortcuts and tips (?)" aria-expanded="false" aria-controls="help-panel">?</button>
       </div>
-      <div class="control-group" aria-label="Simulation playback">
-        <span class="group-label">Run</span>
-        <button id="btn-play">Pause</button>
-        <button id="btn-step">+1 Tick</button>
-        <button id="btn-next-ev">Next Event</button>
-        <button id="btn-wave" type="button">Waveform</button>
-        <label class="group-label" for="sel-speed" style="margin-left:8px;">Speed</label>
-        <select id="sel-speed">
-          <option value="2">Slow (2/s)</option>
-          <option value="10" selected>Normal (10/s)</option>
-          <option value="60">Fast (60/s)</option>
-        </select>
-      </div>
-      <div class="control-group" aria-label="Edit schematic">
-        <button id="btn-wire" title="Toggle grid-snapped wire drawing mode" aria-pressed="false">Wire tool</button>
-        <button id="btn-parallel" title="Draw a branch between existing wires" aria-pressed="false">Parallel</button>
-        <button id="btn-wire-45" title="Draw wires with 45° and 90° segments; click bends, click a pin to connect, Enter or double-click to finish" aria-pressed="false">45° routing</button>
-        <button id="btn-rotate-ccw" title="Rotate the selected component counterclockwise" hidden>Rotate ↶</button>
-        <button id="btn-rotate-cw" title="Rotate the selected component clockwise" hidden>Rotate ↷</button>
-        <button id="btn-add-input" title="Add an input to the selected AND, OR, or XOR gate" hidden>+ input</button>
-        <button id="btn-edit-memory" title="Edit the selected RAM's hex contents" hidden>Edit RAM</button>
-        <button id="btn-bundle" title="Group two or more selected wires as a visual bus" hidden>Bundle wires</button>
-        <button id="btn-unbundle" title="Remove visual bus grouping from selected wires" hidden>Unbundle</button>
-        <button id="btn-delete" title="Delete the selected wires or component" hidden>Delete selected</button>
-      </div>
-      <div class="control-group" aria-label="Circuit files">
-        <button id="btn-export" title="Export the circuit to a JSON file">Export</button>
-        <button id="btn-export-verilog" title="Export the circuit to a Verilog file">Verilog</button>
-        <button id="btn-import" title="Import a circuit from a JSON file">Import</button>
-        <input id="file-import" type="file" accept=".json,application/json" hidden />
-        <button id="btn-share" type="button" title="Copy link (Shift = embed code)">Share</button>
-      </div>
-      <span id="hud"></span>
-      <button id="btn-help" title="Show shortcuts and tips (?)" aria-expanded="false" aria-controls="help-panel">?</button>
+    </div>
     </div>
 
     <section id="help-panel" aria-label="Shortcuts and tips" hidden>
