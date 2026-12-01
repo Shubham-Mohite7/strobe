@@ -1042,18 +1042,19 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "and" || node.type === "or" || node.type === "xor") {
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           kind: node.type === "and" ? 1 : node.type === "or" ? 2 : 3,
           inputs: node.pins.slice(0, -1).map((_, index) => net(index)),
           outputs: [net(node.pins.length - 1)],
           delay: 1n,
         });
       } else if (node.type === "not") {
-        addPrimitive({ kind: 0, inputs: [net(0)], outputs: [net(1)], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 0, inputs: [net(0)], outputs: [net(1)], delay: 1n });
       } else if (node.type === "triBuf") {
-          addPrimitive({ kind: 7, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
+          addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 7, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
       } else if (node.type === "halfAdder") {
-        addPrimitive({ kind: 3, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
-        addPrimitive({ kind: 1, inputs: [net(0), net(1)], outputs: [net(3)], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 3, inputs: [net(0), net(1)], outputs: [net(2)], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 1, inputs: [net(0), net(1)], outputs: [net(3)], delay: 1n });
       } else if (node.type === "mux2") {
         const notSelect = `${path}:internal:${node.id}:not-select`;
         const aTerm = `${path}:internal:${node.id}:a-term`;
@@ -1061,12 +1062,13 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         addNet(notSelect);
         addNet(aTerm);
         addNet(bTerm);
-        addPrimitive({ kind: 0, inputs: [net(2)], outputs: [notSelect], delay: 1n });
-        addPrimitive({ kind: 1, inputs: [net(0), notSelect], outputs: [aTerm], delay: 1n });
-        addPrimitive({ kind: 1, inputs: [net(1), net(2)], outputs: [bTerm], delay: 1n });
-        addPrimitive({ kind: 2, inputs: [aTerm, bTerm], outputs: [net(3)], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 0, inputs: [net(2)], outputs: [notSelect], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 1, inputs: [net(0), notSelect], outputs: [aTerm], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 1, inputs: [net(1), net(2)], outputs: [bTerm], delay: 1n });
+        addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 2, inputs: [aTerm, bTerm], outputs: [net(3)], delay: 1n });
       } else if (node.type === "clock") {
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           type: "clock",
           net: net(0),
           halfPeriod: node.halfPeriod,
@@ -1074,6 +1076,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "dff") {
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           type: "dff",
           inputs: [net(0), net(1)],
           output: net(2),
@@ -1082,6 +1085,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "dlatch") {
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           type: "dlatch",
           inputs: [net(0), net(1)],
           output: net(2),
@@ -1089,6 +1093,7 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         });
       } else if (node.type === "jkff") {
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           type: "jkff",
           inputs: [net(0), net(1), net(2)],
           outputs: [net(3), net(4)],
@@ -1106,7 +1111,9 @@ function flattenCircuitGraph(circuit, moduleLibrary) {
         const writeEnableIndex = dataInEnd;
         const clockIndex = dataInEnd + 1;
         addPrimitive({
+          nodeId: depth === 0 ? node.id : null,
           type: "memory",
+          delay: 0n,
           addressWidth: node.addressWidth,
           wordWidth: node.wordWidth,
           addressInputs: node.pins.slice(0, addressEnd).map((pin) => localNet(pin)),
@@ -1340,12 +1347,85 @@ function removeSelectedModule() {
 
 let sim = new WasmCircuitSim(MAX_NETS);
 let preserveTrace = false;
+let CRITICAL = { nets: new Set(), nodes: new Set(), delay: 0n };
+
+function analyzeCriticalPath(flattened) {
+  const arrival = new Map();
+  const producer = new Map();
+  for (const source of flattened.sourceDrives) arrival.set(source.netId, 0n);
+
+  for (let pass = 0; pass < flattened.primitives.length + 1; pass++) {
+    let changed = false;
+    for (const primitive of flattened.primitives) {
+      const inputs = primitive.inputs ?? primitive.addressInputs ?? [];
+      let inputValues = [];
+      if (primitive.type === "dff" || primitive.type === "dlatch" || primitive.type === "jkff") {
+        inputValues = primitive.inputs.map((net) => arrival.get(net));
+      } else if (primitive.type === "memory") {
+        inputValues = [...(primitive.addressInputs ?? []), ...(primitive.dataInputs ?? [])]
+          .map((net) => arrival.get(net));
+      } else if (primitive.type === "clock" || primitive.type === "matrix") {
+        inputValues = [];
+      } else {
+        inputValues = (primitive.inputs ?? []).map((net) => arrival.get(net));
+      }
+      const known = inputValues.filter((v) => v !== undefined);
+      if (known.length === 0) continue;
+      const base = known.length === inputValues.length
+        ? known.reduce((max, v) => v > max ? v : max, 0n)
+        : 0n;
+      const delay = primitive.delay ?? (primitive.type === "dff" || primitive.type === "dlatch" || primitive.type === "jkff" ? primitive.delay : 0n) ?? 0n;
+      const candidate = base + delay;
+      const outputs = primitive.outputs ?? primitive.dataOutputs ?? (primitive.output !== undefined ? [primitive.output] : primitive.net !== undefined ? [primitive.net] : []);
+      for (const net of outputs) {
+        if (candidate > (arrival.get(net) ?? -1n)) {
+          arrival.set(net, candidate);
+          producer.set(net, { primitive, inputNet: known.length ? inputs.find((input) => arrival.get(input) !== undefined) : undefined });
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  let endNet = undefined;
+  let endDelay = -1n;
+  for (const node of rootCircuit.nodes) {
+    if (!["output", "port"].includes(node.type)) continue;
+    if (node.type === "port" && node.direction !== "output") continue;
+    const pin = node.pins[0];
+    const net = flattened.rootPinNet?.get(pin.id);
+    const delay = net === undefined ? undefined : arrival.get(net);
+    if (delay !== undefined && delay > endDelay) {
+      endDelay = delay;
+      endNet = net;
+    }
+  }
+  const nets = new Set();
+  const nodes = new Set();
+  let guard = 0;
+  while (endNet !== undefined && guard++ < flattened.primitives.length + 1) {
+    nets.add(endNet);
+    const p = producer.get(endNet);
+    if (!p) break;
+    if (p.primitive.nodeId !== undefined && p.primitive.nodeId !== null) nodes.add(p.primitive.nodeId);
+    const output = endNet;
+    const possibleInputs = p.primitive.inputs ?? p.primitive.addressInputs ?? p.primitive.dataInputs ?? [];
+    let nextNet = possibleInputs
+      .map((net) => ({ net, delay: arrival.get(net) ?? -1n }))
+      .sort((a, b) => a.delay > b.delay ? -1 : a.delay < b.delay ? 1 : 0)[0]?.net;
+    if (nextNet === undefined || nextNet === output) break;
+    endNet = nextNet;
+  }
+  return { nets, nodes, delay: endDelay < 0n ? 0n : endDelay };
+}
 
 function rebuildWasmAndDriveSwitches(targetTime = null) {
   if (editingModuleName) return;
   const currentTime = targetTime ?? sim.now();
   const flattened = flattenCircuitGraph(rootCircuit, modules);
   lastRootPinNet = flattened.rootPinNet;
+  CRITICAL = analyzeCriticalPath(flattened);
   if (flattened.sourceDrives.length > MAX_U32 - SWITCH_DRIVER_BASE) {
     throw new Error("Flattened circuit exceeds the source driver ID limit");
   }
@@ -1389,7 +1469,7 @@ function rebuildWasmAndDriveSwitches(targetTime = null) {
         primitiveId++,
         primitive.addressWidth,
         primitive.wordWidth,
-        0n,
+        primitive.delay,
         new Uint32Array(primitive.addressInputs),
         new Uint32Array(primitive.dataInputs),
         primitive.writeEnable,
@@ -1461,7 +1541,204 @@ function rebuildWasmAndDriveSwitches(targetTime = null) {
 // Logic analyzer
 // ---------------------------------------------------------------------------
 const inputLog = new Map(); // root node id -> { initial, events: [{ t: BigInt, v }] }
+let testbenchText = "";
+const MAX_TESTBENCH_CHARS = 65_536;
+const MAX_TESTBENCH_LINES = 2_000;
+const MAX_TESTBENCH_TICK = 100_000n;
 let rewound = false;        // set by jumpToTick; the next input or run branches the timeline
+
+function testbenchError(line, message) {
+  return new Error(`Line ${line}: ${message}`);
+}
+
+function resolveTestbenchTarget(reference, aliases, flattened, line) {
+  const alias = aliases.get(reference);
+  let node;
+  let pin;
+  if (alias) {
+    ({ node, pin } = alias);
+  } else {
+    const match = /^([A-Za-z]\w*)#(\d+)(?:\.([A-Za-z0-9_]+))?$/.exec(reference);
+    if (!match) throw testbenchError(line, `Unknown signal '${reference}'`);
+    const [, type, rawId, pinName] = match;
+    node = rootCircuit.nodes.find(
+      (candidate) => candidate.type === type && String(candidate.id) === rawId
+    );
+    if (!node) throw testbenchError(line, `No ${type} component with ID ${rawId}`);
+    pin = pinName
+      ? node.pins.find(
+          (candidate) =>
+            candidate.label === pinName ||
+            candidate.id.slice(candidate.id.indexOf(":") + 1) === pinName
+        )
+      : node.pins[0];
+    if (!pin) {
+      throw testbenchError(line, `Component ${type}#${rawId} has no pin '${pinName ?? ""}'`);
+    }
+  }
+  const netId = flattened.rootPinNet.get(pin.id);
+  if (netId === undefined) {
+    throw testbenchError(line, `Signal '${reference}' is not part of the top-level circuit`);
+  }
+  return { node, pin, netId };
+}
+
+function parseTestbench(source, flattened) {
+  if (source.length > MAX_TESTBENCH_CHARS) {
+    throw new Error(`Testbench exceeds ${MAX_TESTBENCH_CHARS} characters`);
+  }
+  const lines = source.split(/\r?\n/);
+  if (lines.length > MAX_TESTBENCH_LINES) {
+    throw new Error(`Testbench exceeds ${MAX_TESTBENCH_LINES} lines`);
+  }
+
+  const aliases = new Map();
+  for (let index = 0; index < lines.length; index++) {
+    const lineNumber = index + 1;
+    const text = lines[index].split("//", 1)[0].trim();
+    if (!text) continue;
+    if (!/^(input|output)\b/i.test(text)) continue;
+    const match = /^(input|output)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z]\w*#\d+(?:\.[A-Za-z0-9_]+)?)$/i.exec(text);
+    if (!match) throw testbenchError(lineNumber, "Expected 'input NAME = component#ID' or 'output NAME = component#ID'");
+    const [, kind, name, reference] = match;
+    if (aliases.has(name)) throw testbenchError(lineNumber, `Duplicate alias '${name}'`);
+    const target = resolveTestbenchTarget(reference, aliases, flattened, lineNumber);
+    if (kind.toLowerCase() === "input" && !["switch", "button"].includes(target.node.type)) {
+      throw testbenchError(lineNumber, `'${reference}' is not a switch or button input`);
+    }
+    aliases.set(name, { kind: kind.toLowerCase(), ...target });
+  }
+
+  const actions = [];
+  for (let index = 0; index < lines.length; index++) {
+    const lineNumber = index + 1;
+    const text = lines[index].split("//", 1)[0].trim();
+    if (!text || /^(input|output)\s+/i.test(text)) continue;
+    const match = /^(set|assert|expect)\s+([A-Za-z_]\w*|[A-Za-z]\w*#\d+(?:\.[A-Za-z0-9_]+)?)\s*(?:==|=|must\s+be)\s*([01xXzZ])\s+at\s+t\s*=\s*(\d+)$/i.exec(text);
+    if (!match) throw testbenchError(lineNumber, "Expected an input/output declaration, set, or assert");
+    const [, command, reference, rawValue, rawTime] = match;
+    const alias = aliases.get(reference);
+    if (alias && alias.kind !== (command.toLowerCase() === "set" ? "input" : "output")) {
+      throw testbenchError(
+        lineNumber,
+        `Alias '${reference}' is declared as ${alias.kind}, but cannot be used for ${command.toLowerCase() === "set" ? "set" : "assertion"}`
+      );
+    }
+    const time = BigInt(rawTime);
+    if (time > MAX_TESTBENCH_TICK) {
+      throw testbenchError(lineNumber, `Time exceeds ${MAX_TESTBENCH_TICK} ticks`);
+    }
+    const target = resolveTestbenchTarget(reference, aliases, flattened, lineNumber);
+    const value = ({ 0: STATE_ZERO, 1: STATE_ONE, x: STATE_X, z: STATE_Z })[rawValue.toLowerCase()];
+    if (command.toLowerCase() === "set") {
+      const drive = flattened.sourceDrives.find(
+        (candidate) => candidate.isRoot && candidate.node.id === target.node.id
+      );
+      if (!drive || !["switch", "button"].includes(target.node.type)) {
+        throw testbenchError(lineNumber, `'${reference}' is not a switch or button input`);
+      }
+      actions.push({ kind: "set", line: lineNumber, time, value, drive });
+    } else {
+      actions.push({ kind: "assert", line: lineNumber, time, value, target });
+    }
+  }
+  if (!actions.some((action) => action.kind === "assert")) {
+    throw new Error("Add at least one assertion before running the testbench");
+  }
+  actions.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : a.line - b.line);
+  return actions;
+}
+
+function runTestbenchSimulationTo(targetTime) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    sim.run_until(targetTime, 10_000);
+    const nextTime = sim.next_event_time();
+    if (nextTime === undefined || nextTime > targetTime) {
+      if (sim.now() < targetTime) sim.run_until(targetTime, 1);
+      if (sim.now() === targetTime) return;
+    }
+  }
+  throw new Error(`Simulation exceeded its event budget at t=${targetTime}`);
+}
+
+function runTestbench() {
+  const results = document.getElementById("testbench-results");
+  const summary = document.getElementById("testbench-summary");
+  results.replaceChildren();
+  summary.textContent = "";
+  const previousTime = sim.now();
+  const savedInputLog = new Map(inputLog);
+  const savedWatched = watched.slice();
+  let checks = [];
+  let failure;
+
+  running = false;
+  document.getElementById("btn-play").textContent = "Play";
+  try {
+    const flattened = flattenCircuitGraph(rootCircuit, modules);
+    const actions = parseTestbench(testbenchText, flattened);
+    watched.length = 0;
+    inputLog.clear();
+    rebuildWasmAndDriveSwitches(0n);
+    for (let index = 0; index < actions.length;) {
+      const time = actions[index].time;
+      runTestbenchSimulationTo(time);
+      const end = actions.findIndex((action, actionIndex) => actionIndex >= index && action.time > time);
+      const groupEnd = end === -1 ? actions.length : end;
+      for (let actionIndex = index; actionIndex < groupEnd; actionIndex++) {
+        const action = actions[actionIndex];
+        if (action.kind === "set") {
+          sim.drive_input(0n, action.drive.driverId, action.drive.netId, action.value);
+        }
+      }
+      runTestbenchSimulationTo(time);
+      const states = new Uint8Array(wasm.memory.buffer, sim.net_states_ptr(), sim.net_count());
+      for (let actionIndex = index; actionIndex < groupEnd; actionIndex++) {
+        const action = actions[actionIndex];
+        if (action.kind !== "assert") continue;
+        const actual = states[action.target.netId] ?? STATE_Z;
+        checks.push({
+          line: action.line,
+          time,
+          pass: actual === action.value,
+          expected: action.value,
+          actual,
+        });
+      }
+      index = groupEnd;
+    }
+  } catch (error) {
+    failure = error;
+  } finally {
+    inputLog.clear();
+    for (const [id, entry] of savedInputLog) inputLog.set(id, entry);
+    watched.splice(0, watched.length, ...savedWatched);
+    try {
+      rebuildWasmAndDriveSwitches(previousTime);
+    } catch (error) {
+      failure = failure
+        ? new Error(`${failure.message}; could not restore simulation: ${error.message}`)
+        : error;
+    }
+  }
+
+  for (const check of checks) {
+    const item = document.createElement("li");
+    item.className = check.pass ? "pass" : "fail";
+    const format = (value) => ["0", "1", "X", "Z"][value];
+    item.textContent =
+      `${check.pass ? "PASS" : "FAIL"} t=${check.time}: expected ${format(check.expected)}, got ${format(check.actual)} (line ${check.line})`;
+    results.append(item);
+  }
+  if (failure) {
+    summary.textContent = `Testbench error: ${failure.message}`;
+    summary.classList.add("fail");
+  } else {
+    const passed = checks.filter((check) => check.pass).length;
+    summary.classList.remove("fail");
+    summary.textContent = `${passed}/${checks.length} assertions passed`;
+  }
+}
 
 function advanceSim(t) {
   for (let guard = 0; sim.now() < t && guard < 200; guard++) {
@@ -1497,7 +1774,7 @@ function recordInput(node, previous, value) {
 let lastRootPinNet = new Map();
 const watched = []; // { pinId, label, netId, events: [{t: BigInt, v}], lastT: BigInt }
 const WAVE = { open: false, height: 220, ticksPerPx: 0.25, scrollT: 0, follow: true,
-               cursorT: null, rowH: 26, nameW: 150 };
+               cursorT: null, rowH: 26, nameW: 150, breakpoints: [] };
 
 // --- Floating, movable, dockable waveform window ---
 const WAVE_KEY = "strobe-wave-rect";
@@ -1523,6 +1800,15 @@ waveDrawer.innerHTML = `
     <span>WAVEFORM</span>
     <button id="wave-follow" type="button">Follow</button>
     <button id="wave-clear" type="button">Clear</button>
+    <select id="wave-break-signal" title="Watched signal"></select>
+    <select id="wave-break-state" title="Stop condition">
+      <option value="1">rises</option>
+      <option value="0">falls</option>
+      <option value="2">becomes X</option>
+      <option value="3">becomes Z</option>
+    </select>
+    <button id="wave-break" type="button">Break</button>
+    <button id="wave-run-break" type="button">Run to</button>
     <button id="wave-dock" type="button">Float</button>
     <span id="wave-info" style="flex:1"></span>
     <button id="wave-close" type="button" title="Close">✕</button>
@@ -1629,6 +1915,7 @@ function addToWaveform(pinId) {
   if (!owner) return;
   watched.push({ pinId, label: pinLabel(owner.node, owner.pin),
                  netId: owner.pin.netId, events: [], lastT: -1n });
+  syncBreakSignalOptions();
   setWaveOpen(true);
   preserveTrace = true;           // keep other signals' history
   rebuildWasmAndDriveSwitches();  // replay so the new signal gets history
@@ -1641,6 +1928,10 @@ function applyWatches() {
     if (net === undefined) continue;
     s.netId = net;
     sim.watch_net(net);
+  }
+  for (const bp of WAVE.breakpoints) {
+    const signal = watched.find((item) => String(item.pinId) === String(bp.pinId));
+    if (signal) bp.netId = signal.netId;
   }
 }
 
@@ -1655,6 +1946,8 @@ function drainTrace() {
     s.events.push({ t, v: Number(packed & 3n) });
     s.lastT = t;
   }
+  syncBreakSignalOptions();
+  checkWaveBreakpoints();
 }
 
 function jumpToTick(t) {
@@ -1708,6 +2001,23 @@ function drawWaveforms() {
         c.beginPath(); c.moveTo(x1, py); c.lineTo(x1, y); c.stroke();
       }
     }
+
+    for (let k = 1; k + 1 < evs.length; k++) {
+      const prev = evs[k - 1].v;
+      const pulse = evs[k].v;
+      const next = evs[k + 1].v;
+      const width = evs[k + 1].t - evs[k].t;
+      if (pulse !== prev && next === prev && width >= 0n && width < 2n) {
+        const x = tx(evs[k].t);
+        c.strokeStyle = "#fb7185";
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(x - 4, y0 + WAVE.rowH - 4);
+        c.lineTo(x, y0 + 2);
+        c.lineTo(x + 4, y0 + WAVE.rowH - 4);
+        c.stroke();
+      }
+    }
   });
 
   const nowX = tx(now);                  // "now" marker
@@ -1718,8 +2028,26 @@ function drawWaveforms() {
     const cx = tx(WAVE.cursorT);
     c.beginPath(); c.moveTo(cx, 0); c.lineTo(cx, r.height); c.stroke();
   }
+  for (const bp of WAVE.breakpoints) {
+    const signal = watched.find((item) => String(item.pinId) === String(bp.pinId));
+    if (!signal) continue;
+    for (const ev of signal.events) {
+      if (ev.v !== bp.state) continue;
+      const bx = tx(ev.t);
+      if (bx < WAVE.nameW || bx > r.width) continue;
+      c.fillStyle = "#fb7185";
+      c.beginPath();
+      c.moveTo(bx, 0);
+      c.lineTo(bx - 5, 8);
+      c.lineTo(bx + 5, 8);
+      c.closePath();
+      c.fill();
+      break;
+    }
+  }
+  syncBreakSignalOptions();
   waveDrawer.querySelector("#wave-info").textContent =
-    `t=${now}${WAVE.cursorT !== null ? ` · cursor=${WAVE.cursorT}` : ""}`;
+    `t=${now}${WAVE.cursorT !== null ? ` · cursor=${WAVE.cursorT}` : ""} · critical=${CRITICAL.delay} ticks${WAVE.breakpoints.length ? ` · breakpoints=${WAVE.breakpoints.length}` : ""}`;
 }
 
 waveCanvas.addEventListener("pointerdown", (e) => {
@@ -1736,7 +2064,85 @@ waveCanvas.addEventListener("wheel", (e) => {
   WAVE.follow = false; WAVE.scrollT = Math.max(0, WAVE.scrollT + e.deltaY * WAVE.ticksPerPx);
 }, { passive: false });
 waveDrawer.querySelector("#wave-follow").onclick = () => (WAVE.follow = true);
-waveDrawer.querySelector("#wave-clear").onclick = () => { watched.length = 0; };
+waveDrawer.querySelector("#wave-clear").onclick = () => {
+  watched.length = 0;
+  WAVE.breakpoints.length = 0;
+  syncBreakSignalOptions();
+};
+const waveBreakSignal = waveDrawer.querySelector("#wave-break-signal");
+const waveBreakState = waveDrawer.querySelector("#wave-break-state");
+
+function syncBreakSignalOptions() {
+  const selected = waveBreakSignal.value;
+  waveBreakSignal.replaceChildren();
+  for (const signal of watched) {
+    const option = document.createElement("option");
+    option.value = signal.pinId;
+    option.textContent = signal.label;
+    waveBreakSignal.append(option);
+  }
+  if ([...waveBreakSignal.options].some((option) => option.value === selected)) {
+    waveBreakSignal.value = selected;
+  }
+  waveBreakSignal.disabled = watched.length === 0;
+  waveBreakState.disabled = watched.length === 0;
+  waveDrawer.querySelector("#wave-break").disabled = watched.length === 0;
+  waveDrawer.querySelector("#wave-run-break").disabled = WAVE.breakpoints.length === 0;
+}
+
+function getWatchedState(signal) {
+  const states = new Uint8Array(wasm.memory.buffer, sim.net_states_ptr(), sim.net_count());
+  return states[signal.netId] ?? STATE_Z;
+}
+
+function addWaveBreakpoint() {
+  const pinId = waveBreakSignal.value;
+  const signal = watched.find((item) => String(item.pinId) === String(pinId));
+  if (!signal) return;
+  const state = Number(waveBreakState.value);
+  const current = getWatchedState(signal);
+  if (WAVE.breakpoints.some((bp) => String(bp.pinId) === String(pinId) && bp.state === state)) return;
+  WAVE.breakpoints.push({
+    pinId,
+    netId: signal.netId,
+    state,
+    label: `${signal.label} ${state === 1 ? "rises" : state === 0 ? "falls" : `= ${state === 2 ? "X" : "Z"}`}`,
+    armed: current !== state,
+  });
+  syncBreakSignalOptions();
+  statusMessage = `Breakpoint: ${WAVE.breakpoints.at(-1).label}`;
+}
+
+function checkWaveBreakpoints() {
+  const states = new Uint8Array(wasm.memory.buffer, sim.net_states_ptr(), sim.net_count());
+  let hit = false;
+  for (const bp of WAVE.breakpoints) {
+    const state = states[bp.netId] ?? STATE_Z;
+    if (state !== bp.state) {
+      bp.armed = true;
+    } else if (bp.armed) {
+      bp.armed = false;
+      hit = true;
+      statusMessage = `Breakpoint hit: ${bp.label} at t=${sim.now()}`;
+      if (bp.state === 1 || bp.state === 0) bp.armed = true;
+    }
+  }
+  if (hit) {
+    running = false;
+    document.getElementById("btn-play").textContent = "Play";
+  }
+  return hit;
+}
+
+waveDrawer.querySelector("#wave-break").onclick = () => {
+  addWaveBreakpoint();
+};
+waveDrawer.querySelector("#wave-run-break").onclick = () => {
+  if (WAVE.breakpoints.length === 0) return;
+  running = true;
+  WAVE.follow = true;
+  document.getElementById("btn-play").textContent = "Pause";
+};
 
 // Right-click -> "Add to Waveform" (pin first, then wire)
 canvas.addEventListener("contextmenu", (e) => {
@@ -1822,6 +2228,12 @@ function installProject(project, { viewport = false, keepSwitches = null } = {})
       rootCircuit.viewport = { ...project.viewport };
       Object.assign(camera, project.viewport);
     }
+    testbenchText = project.testbench ?? "";
+    const testbenchEditor = document.getElementById("testbench-script");
+    if (testbenchEditor) testbenchEditor.value = testbenchText;
+    document.getElementById("testbench-results")?.replaceChildren();
+    const testbenchSummary = document.getElementById("testbench-summary");
+    if (testbenchSummary) testbenchSummary.textContent = "";
     if (keepSwitches) {
       for (const node of nodes) {
         if (node.type === "switch" && keepSwitches.has(node.id)) {
@@ -3386,6 +3798,67 @@ document.getElementById("btn-next-ev").onclick = () => {
 };
 
 document.getElementById("btn-wave").onclick = () => setWaveOpen(!WAVE.open);
+const testbenchDialog = document.getElementById("testbench-dialog");
+const testbenchScript = document.getElementById("testbench-script");
+const testbenchSignalSearch = document.getElementById("testbench-signal-search");
+const testbenchSignalResults = document.getElementById("testbench-signal-results");
+const testbenchSignalCount = document.getElementById("testbench-signal-count");
+const TESTBENCH_SIGNAL_RESULT_LIMIT = 100;
+let testbenchSignalRefs = [];
+testbenchScript.value = testbenchText;
+testbenchScript.addEventListener("input", () => {
+  testbenchText = testbenchScript.value;
+  document.getElementById("testbench-results").replaceChildren();
+  document.getElementById("testbench-summary").textContent = "";
+});
+function renderTestbenchSignals() {
+  const query = testbenchSignalSearch.value.trim().toLowerCase();
+  const matches = testbenchSignalRefs.filter((reference) =>
+    reference.toLowerCase().includes(query)
+  );
+  const visible = matches.slice(0, TESTBENCH_SIGNAL_RESULT_LIMIT);
+  testbenchSignalResults.replaceChildren();
+  for (const reference of visible) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = reference;
+    button.title = "Insert signal reference at the script cursor";
+    button.addEventListener("click", () => {
+      const start = testbenchScript.selectionStart;
+      const end = testbenchScript.selectionEnd;
+      testbenchScript.setRangeText(reference, start, end, "end");
+      testbenchScript.focus();
+      testbenchScript.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    item.append(button);
+    testbenchSignalResults.append(item);
+  }
+  if (matches.length === 0) {
+    testbenchSignalCount.textContent = testbenchSignalRefs.length
+      ? "No matching signals."
+      : "No circuit signals available yet.";
+  } else {
+    const shown = Math.min(matches.length, TESTBENCH_SIGNAL_RESULT_LIMIT);
+    testbenchSignalCount.textContent = matches.length > shown
+      ? `Showing ${shown} of ${matches.length} matches; refine your search.`
+      : `${shown} matching signal${shown === 1 ? "" : "s"}`;
+  }
+}
+function updateTestbenchSignals() {
+  testbenchSignalRefs = rootCircuit.nodes.flatMap((node) =>
+    node.pins.map((pin) => pinLabel(node, pin))
+  );
+  renderTestbenchSignals();
+}
+testbenchSignalSearch.addEventListener("input", renderTestbenchSignals);
+document.getElementById("btn-testbench").onclick = () => {
+  updateTestbenchSignals();
+  testbenchDialog.showModal();
+  testbenchSignalSearch.focus();
+};
+document.getElementById("testbench-close").onclick = () => testbenchDialog.close();
+document.getElementById("testbench-run").onclick = runTestbench;
 
 // ---------------------------------------------------------------------------
 // Pointer & Wheel Interactions
@@ -4268,8 +4741,9 @@ function exportProjectData(includeStdlib = false) {
   storeActiveCircuitState();
   return {
     format: "strobe-circuit",
-    version: 13,
+    version: 14,
     top: serializeCircuitGraph(rootCircuit),
+    testbench: testbenchText,
     modules: [...modules.values()]
       .filter((module) => includeStdlib || !stdlibModuleNames.has(module.name))
       .map((module) => ({ name: module.name, ...serializeCircuitGraph(module) })),
@@ -4660,8 +5134,14 @@ function readCircuitProject(data, externalModules = modules) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("The file must contain a circuit project object");
   }
-  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(data.version)) {
+  if (data.format !== "strobe-circuit" || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(data.version)) {
     throw new Error("Unsupported circuit file format or version");
+  }
+  if (
+    data.testbench !== undefined &&
+    (typeof data.testbench !== "string" || data.testbench.length > MAX_TESTBENCH_CHARS)
+  ) {
+    throw new Error(`Testbench must be a string no longer than ${MAX_TESTBENCH_CHARS} characters`);
   }
 
   const rawModules = data.version === 1 ? [] : data.modules;
@@ -4751,7 +5231,7 @@ function readCircuitProject(data, externalModules = modules) {
     throw new Error("Circuit file has an invalid viewport");
   }
   flattenCircuitGraph(top, new Map([...externalModules, ...parsedModules]));
-  return { top, modules: parsedModules, viewport };
+  return { top, modules: parsedModules, viewport, testbench: data.testbench ?? "" };
 }
 
 
@@ -4950,6 +5430,19 @@ function appendCircuitProject(project) {
     portSpecs,
     offsetX
   );
+  let importedTestbench = "";
+  if (project.testbench) {
+    const importedIds = new Map(
+      project.top.nodes.map((node, index) => [node.id, stagedTop.nodes[index].id])
+    );
+    importedTestbench = project.testbench.replace(
+      /\b([A-Za-z]\w*)#(\d+)\b/g,
+      (reference, type, rawId) => {
+        const mappedId = importedIds.get(Number(rawId));
+        return mappedId === undefined ? reference : `${type}#${mappedId}`;
+      }
+    );
+  }
   const importedBundleIds = new Map();
   let nextBundleId = Math.max(0, ...rootCircuit.wires.map((wire) => wire.bundleId ?? 0));
   for (const wire of stagedTop.wires) {
@@ -4979,6 +5472,14 @@ function appendCircuitProject(project) {
   rootCircuit.nextNoteId = importedNoteId;
   nextNoteId = importedNoteId;
   rootCircuit.wires.push(...stagedTop.wires);
+  if (project.testbench) {
+    testbenchText = importedTestbench;
+    const testbenchEditor = document.getElementById("testbench-script");
+    if (testbenchEditor) testbenchEditor.value = testbenchText;
+    document.getElementById("testbench-results")?.replaceChildren();
+    const testbenchSummary = document.getElementById("testbench-summary");
+    if (testbenchSummary) testbenchSummary.textContent = "";
+  }
   rootCircuit.nextNodeId = importedNodeId;
   applyNetAssignments(rootCircuit.wires, assignments);
   nextNetId = assignments.netCount;
@@ -5566,7 +6067,12 @@ function render(nowMs = performance.now()) {
       label.y += (fromPosition.y + toPosition.y) / 2;
     } else {
       drawWire(w, "#020617", selected ? 8 : 6);
-      drawWire(w, selected ? "#38bdf8" : stateColor, selected ? 5 : 3);
+      if (CRITICAL.nets.has(w.netId)) {
+        drawWire(w, "#020617", 8);
+        drawWire(w, "#f0cf65", selected ? 6 : 4);
+      } else {
+        drawWire(w, selected ? "#38bdf8" : stateColor, selected ? 5 : 3);
+      }
     }
   }
   for (const [bundleId, label] of bundleLabels) {
@@ -5620,12 +6126,15 @@ function render(nowMs = performance.now()) {
   // Nodes & pins
   for (const node of nodes) {
     const hasDiagnostic = diagnosticNodeIds.has(node.id);
+    const isCritical = CRITICAL.nodes.has(node.id);
     ctx.strokeStyle = hasDiagnostic
       ? "#ef4444"
+      : isCritical
+        ? "#f0cf65"
       : selectedNodeIds.has(node.id)
         ? "#38bdf8"
         : "#64748b";
-    ctx.lineWidth = hasDiagnostic ? 3 : 2;
+    ctx.lineWidth = hasDiagnostic || isCritical ? 3 : 2;
     ctx.fillStyle = "#1e293b";
     ctx.save();
     ctx.translate(node.x + node.w / 2, node.y + node.h / 2);

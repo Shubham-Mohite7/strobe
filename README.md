@@ -10,6 +10,7 @@ Strobe is a browser-based digital logic simulator. You draw circuits on a grid-s
 - Reusable modules with named input, output and inout ports, nestable up to 64 levels deep. The hierarchy is flattened before simulation.
 - A standard library loaded from a JSON file at startup.
 - Save, load and merge circuits as JSON.
+- Scripted testbenches with timed input stimulus and expected-signal checks; testbenches are saved with circuit projects.
 - Verilog export.
 - Canvas notes for annotating a design.
 
@@ -112,9 +113,26 @@ While editing a module the simulation is paused, since there is nothing to drive
 
 ## Saving and loading
 
-- **Export** writes a `strobe-circuit.json` file with the top circuit, all modules, notes and the viewport. The current file format version is 13, and older versions still load.
+- **Export** writes a `strobe-circuit.json` file with the top circuit, all modules, notes, the viewport and its testbench. The current file format version is 14, and older versions still load.
 - **Import** merges a file into the current workspace. Imported circuits are placed to the right of existing content, and modules that collide by name get an `_imported` suffix, unless the module is identical to one already loaded, in which case it is reused.
 - Projects are limited to 1 MiB.
+
+## Testbenches
+
+Open **Testbench** in the simulation toolbar. Search the signal picker by component type, ID or pin; click a result to insert its reference at the script cursor. It shows up to 100 matches at a time, so refine the search for large circuits. Declare short aliases, schedule switch or button values, and assert signal values at exact simulator ticks:
+
+```
+input A = switch#1
+input B = switch#2
+output Y = output#4
+
+set A=1 at t=10
+set B=1 at t=10
+assert Y=0 at t=10
+assert Y must be 1 at t=12
+```
+
+Values may be `0`, `1`, `X` or `Z`; `expect` may be used instead of `assert`. Assertions are evaluated after events at that tick, so gate and component propagation delays still apply. The testbench runs from tick 0 and is saved in the circuit JSON. Importing a project with a testbench loads its script and updates component references if IDs need remapping. Running it pauses playback and restores the interactive simulation and input history when checks finish. Test scripts are limited to 2,000 lines, 65,536 characters and 100,000 ticks.
 
 ## Standard library
 
