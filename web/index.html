@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Circuit Sandbox — Canvas Prototype</title>
+    <title>Lumecraft Studios — Strobe</title>
     <style>
       :root {
         --bg: #000000;
@@ -69,6 +69,27 @@
         display: block;
         width: 100%;
         text-align: left;
+      }
+      .brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin: -1px 0 8px;
+        padding: 8px 8px 10px;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand-name {
+        color: var(--gold-bright);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        line-height: 1.2;
+      }
+      .brand-product {
+        color: var(--text-dim);
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
       }
 
       /* ---------- Top toolbar ---------- */
@@ -502,6 +523,10 @@
   </head>
   <body>
     <aside id="palette" aria-label="Component palette">
+      <div class="brand" aria-label="Lumecraft Studios — Strobe">
+        <span class="brand-name">Lumecraft Studios</span>
+        <span class="brand-product">Strobe</span>
+      </div>
       <details open>
         <summary>Documentation</summary>
         <button id="btn-note" type="button">Note</button>
