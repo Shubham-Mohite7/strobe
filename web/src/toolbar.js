@@ -1,5 +1,6 @@
 // Toolbar wiring: component buttons, file menu, import/export buttons, help panel.
 
+import { autoArrange } from "./layout.js";
 import {
   addGateInput,
   createButtonNode,
@@ -29,6 +30,7 @@ fileMenu.addEventListener("click", (e) => {
   if (e.target.closest(".menu-panel button")) fileMenu.open = false;
 });
 
+document.getElementById("btn-auto").onclick = autoArrange;
 document.getElementById("btn-ground")?.addEventListener("click", () => createGroundNode(120, 200));
 document.getElementById("btn-button")?.addEventListener("click", () => createButtonNode(120, 260, true));
 document.getElementById("btn-button-low")?.addEventListener("click", () => createButtonNode(120, 320, false));
