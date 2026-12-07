@@ -70,6 +70,62 @@
         width: 100%;
         text-align: left;
       }
+
+      /* ---------- Scrollbars (match the dark/gold theme) ---------- */
+      #palette,
+      #diagnostics,
+      #help-panel,
+      #testbench-signal-results,
+      #testbench-results {
+        scrollbar-gutter: stable;
+      }
+      
+      #palette::-webkit-scrollbar,
+      #diagnostics::-webkit-scrollbar,
+      #help-panel::-webkit-scrollbar,
+      #testbench-signal-results::-webkit-scrollbar,
+      #testbench-results::-webkit-scrollbar,
+      textarea::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+      }
+      #palette::-webkit-scrollbar-track,
+      #diagnostics::-webkit-scrollbar-track,
+      #help-panel::-webkit-scrollbar-track,
+      #testbench-signal-results::-webkit-scrollbar-track,
+      #testbench-results::-webkit-scrollbar-track,
+      textarea::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      #palette::-webkit-scrollbar-thumb,
+      #diagnostics::-webkit-scrollbar-thumb,
+      #help-panel::-webkit-scrollbar-thumb,
+      #testbench-signal-results::-webkit-scrollbar-thumb,
+      #testbench-results::-webkit-scrollbar-thumb,
+      textarea::-webkit-scrollbar-thumb {
+        background: var(--line);
+        border: 3px solid transparent;
+        background-clip: padding-box;   /* thin, inset thumb that doesn't touch the border */
+        border-radius: 6px;
+      }
+      #palette::-webkit-scrollbar-thumb:hover,
+      #diagnostics::-webkit-scrollbar-thumb:hover,
+      #help-panel::-webkit-scrollbar-thumb:hover,
+      #testbench-signal-results::-webkit-scrollbar-thumb:hover,
+      #testbench-results::-webkit-scrollbar-thumb:hover,
+      textarea::-webkit-scrollbar-thumb:hover {
+        background: var(--gold-dim);
+        background-clip: padding-box;
+      }
+      
+      /* Firefox (and any browser without ::-webkit-scrollbar) */
+      @supports not selector(::-webkit-scrollbar) {
+        #palette, #diagnostics, #help-panel,
+        #testbench-signal-results, #testbench-results, textarea {
+          scrollbar-width: thin;
+          scrollbar-color: var(--gold-dim) transparent;
+        }
+      }
       .brand {
         display: flex;
         flex-direction: column;
