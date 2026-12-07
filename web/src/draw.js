@@ -14,6 +14,8 @@ import { snap } from "./geometry.js";
 import { wasm } from "./wasm.js";
 import { getWireSegments } from "./wire-geometry.js";
 
+const INVERTED_BASE = { nand: "and", nor: "or", xnor: "xor" };
+
 export function drawOrthogonal(x1, y1, x2, y2, color, width = 3, routeX, routeY) {
   const midX = routeX ?? snap((x1 + x2) * 0.5);
   const midY = routeY ?? snap((y1 + y2) * 0.5);
@@ -68,23 +70,24 @@ export function getBundleColor(bundleId) {
 
 export function drawGateSymbol(node) {
   const { x, y } = node;
+  const base = INVERTED_BASE[node.type] ?? node.type;
+  const inverted = base !== node.type;
+  // Inverted gates end their body early to leave room for the bubble.
+  const tip = inverted ? 66 : 78;
+  const midY = y + node.h / 2;
+
   ctx.beginPath();
 
-  if (node.type === "and") {
-  const midY = y + node.h / 2;
-  ctx.moveTo(x, y + 5);
-  ctx.lineTo(x + 38, y + 5);
-  ctx.quadraticCurveTo(x + 78, y + 5, x + 78, midY);
-  ctx.quadraticCurveTo(x + 78, y + node.h - 5, x + 38, y + node.h - 5);
-  ctx.lineTo(x, y + node.h - 5);
+  if (base === "and") {
+    ctx.moveTo(x, y + 5);
+    ctx.lineTo(x + 38, y + 5);
+    ctx.quadraticCurveTo(x + tip, y + 5, x + tip, midY);
+    ctx.quadraticCurveTo(x + tip, y + node.h - 5, x + 38, y + node.h - 5);
+    ctx.lineTo(x, y + node.h - 5);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    return;
-  }
-
-  if (node.type === "not") {
-    const midY = y + node.h / 2;
+  } else if (base === "not") {
     ctx.moveTo(x, midY - 20);
     ctx.lineTo(x + 54, midY);
     ctx.lineTo(x, midY + 20);
@@ -100,22 +103,33 @@ export function drawGateSymbol(node) {
     ctx.lineTo(x + 80, midY);
     ctx.stroke();
     return;
-  }
-
-  if (node.type === "xor") {
-    ctx.moveTo(x - 8, y + 5);
-    ctx.quadraticCurveTo(x + 10, y + node.h / 2, x - 8, y + node.h - 5);
+  } else {
+    // "or" and "xor"
+    if (base === "xor") {
+      ctx.moveTo(x - 8, y + 5);
+      ctx.quadraticCurveTo(x + 10, midY, x - 8, y + node.h - 5);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(x, y + 5);
+    ctx.quadraticCurveTo(x + 18, midY, x, y + node.h - 5);
+    ctx.quadraticCurveTo(x + 38, y + node.h - 5, x + tip, midY);
+    ctx.quadraticCurveTo(x + 38, y + 5, x, y + 5);
+    ctx.closePath();
+    ctx.fill();
     ctx.stroke();
   }
 
-  ctx.beginPath();
-  ctx.moveTo(x, y + 5);
-  ctx.quadraticCurveTo(x + 18, y + node.h / 2, x, y + node.h - 5);
-  ctx.quadraticCurveTo(x + 38, y + node.h - 5, x + 78, y + node.h / 2);
-  ctx.quadraticCurveTo(x + 38, y + 5, x, y + 5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  if (inverted) {
+    ctx.beginPath();
+    ctx.arc(x + tip + 6, midY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + tip + 12, midY);
+    ctx.lineTo(x + 80, midY);
+    ctx.stroke();
+  }
 }
 
 export function drawSevenSegment(node, states) {

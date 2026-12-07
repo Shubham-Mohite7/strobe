@@ -6,6 +6,8 @@ import { getNodePinPositions, gridHeightForPinCount, gridPinOffsets, snap } from
 import { rebuildWasmAndDriveSwitches, recordInput } from "./sim.js";
 import { updateWireRoutesForNodeChange } from "./wire-geometry.js";
 
+export const MULTI_INPUT_GATES = ["and", "or", "xor", "nand", "nor", "xnor"];
+
 export function allocNet() {
   if (app.nextNetId >= MAX_NETS) {
     throw new Error("Reached prototype MAX_NETS limit");
@@ -46,7 +48,7 @@ function makeNodeBase(type, id, x, y, properties, allocateNet) {
       pins: [pin("out", "out", 80, 20)],
     };
   }
-  if (type === "and" || type === "or" || type === "xor") {
+  if (MULTI_INPUT_GATES.includes(type)) {
     const inputCount = properties.inputCount ?? 2;
     const height = gridHeightForPinCount(inputCount);
     const inputOffsets = gridPinOffsets(inputCount, height);
@@ -445,7 +447,7 @@ export function createGateNode(type, x, y) {
 
 export function addGateInput() {
   const node = app.nodes.find((candidate) => candidate.id === app.selectedNodeId);
-  if (!node || !["and", "or", "xor"].includes(node.type)) return;
+  if (!node || !MULTI_INPUT_GATES.includes(node.type)) return;
 
   const previousPinPositions = getNodePinPositions(node);
   const centerX = node.x + node.w / 2;

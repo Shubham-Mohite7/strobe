@@ -39,6 +39,9 @@ document.getElementById("btn-and").onclick = () => createGateNode("and", 260, 11
 document.getElementById("btn-or").onclick = () => createGateNode("or", 260, 220);
 document.getElementById("btn-not").onclick = () => createGateNode("not", 260, 290);
 document.getElementById("btn-xor").onclick = () => createGateNode("xor", 260, 360);
+document.getElementById("btn-nand").onclick = () => createGateNode("nand", 340, 110);
+document.getElementById("btn-nor").onclick = () => createGateNode("nor", 340, 220);
+document.getElementById("btn-xnor").onclick = () => createGateNode("xnor", 340, 360);
 document.getElementById("btn-add-input").onclick = addGateInput;
 document.getElementById("btn-output").onclick = () => createOutputNode(560, 200);
 document.getElementById("btn-seven-segment").onclick = () =>

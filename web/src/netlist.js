@@ -8,6 +8,9 @@ import { getModulePortSpecs, sourceValue } from "./nodes.js";
 import { rebuildWasmAndDriveSwitches } from "./sim.js";
 import { getWireSegmentsBetween, wireHasPoint } from "./wire-geometry.js";
 
+const GATE_KIND = { and: 1, or: 2, xor: 3, nand: 1, nor: 2, xnor: 3 };
+const INVERTED = new Set(["nand", "nor", "xnor"]);
+
 export function flattenCircuitGraph(circuit, moduleLibrary) {
   const parents = new Map();
   const addNet = (key) => {
@@ -90,14 +93,18 @@ export function flattenCircuitGraph(circuit, moduleLibrary) {
           value: sourceValue(node),
           isRoot: graph === rootCircuit,
         });
-      } else if (node.type === "and" || node.type === "or" || node.type === "xor") {
-        addPrimitive({
-          nodeId: depth === 0 ? node.id : null,
-          kind: node.type === "and" ? 1 : node.type === "or" ? 2 : 3,
-          inputs: node.pins.slice(0, -1).map((_, index) => net(index)),
-          outputs: [net(node.pins.length - 1)],
-          delay: 1n,
-        });
+      } else if (node.type in GATE_KIND) {
+        const nodeId = depth === 0 ? node.id : null;
+        const inputs = node.pins.slice(0, -1).map((_, i) => net(i));
+        const out = net(node.pins.length - 1);
+        if (INVERTED.has(node.type)) {
+          const mid = `${path}:internal:${node.id}:pre-invert`;
+          addNet(mid);
+          addPrimitive({ nodeId, kind: GATE_KIND[node.type], inputs, outputs: [mid], delay: 1n });
+          addPrimitive({ nodeId, kind: 0, inputs: [mid], outputs: [out], delay: 1n });
+        } else {
+          addPrimitive({ nodeId, kind: GATE_KIND[node.type], inputs, outputs: [out], delay: 1n });
+        }
       } else if (node.type === "not") {
         addPrimitive({ nodeId: depth === 0 ? node.id : null, kind: 0, inputs: [net(0)], outputs: [net(1)], delay: 1n });
       } else if (node.type === "triBuf") {

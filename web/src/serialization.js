@@ -16,7 +16,7 @@ import { getPinWorldPos, snap } from "./geometry.js";
 import { parseMemoryImage } from "./memory.js";
 import { storeActiveCircuitState, validIdentifier } from "./module-editor.js";
 import { flattenCircuitGraph } from "./netlist.js";
-import { getModulePortSpecs, makeNode, setNodeRotation } from "./nodes.js";
+import { MULTI_INPUT_GATES, getModulePortSpecs, makeNode, setNodeRotation } from "./nodes.js";
 import { MAX_TESTBENCH_CHARS } from "./testbench.js";
 import {
   getWireSegmentsBetween,
@@ -52,7 +52,7 @@ export function serializeCircuitGraph(circuit) {
         saved.hexImage = node.hexImage;
       }
       if (node.type === "matrix") saved.size = node.size;
-      if (["and", "or", "xor"].includes(node.type)) {
+      if (MULTI_INPUT_GATES.includes(node.type)) {
         saved.inputCount = node.pins.length - 1;
       }
       if (node.type === "port") {
@@ -147,6 +147,9 @@ function readCircuitGraph(graph, modulePortSpecs) {
         "or",
         "not",
         "xor",
+        "nand",
+        "nor",
+        "xnor",
         "halfAdder",
         "mux2",
         "triBuf",
@@ -216,7 +219,7 @@ function readCircuitGraph(graph, modulePortSpecs) {
         throw new Error(`Matrix ${saved.id} has an invalid size`);
       }
       properties.size = saved.size;
-    } else if (["and", "or", "xor"].includes(saved.type)) {
+    } else if (MULTI_INPUT_GATES.includes(saved.type)) {
       if (saved.inputCount === undefined) {
         properties.inputCount = 2;
       } else if (!Number.isInteger(saved.inputCount) || saved.inputCount < 2) {

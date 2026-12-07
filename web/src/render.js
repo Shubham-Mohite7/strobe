@@ -180,7 +180,7 @@ export function render(nowMs = performance.now()) {
     ctx.rotate((node.rotation * Math.PI) / 180);
     ctx.translate(-node.baseW / 2, -node.baseH / 2);
     const localNode = { ...node, x: 0, y: 0, w: node.baseW, h: node.baseH };
-    if (["and", "or", "not", "xor"].includes(node.type)) {
+    if (["and", "or", "not", "xor", "nand", "nor", "xnor"].includes(node.type)) {
       drawGateSymbol(localNode);
     } else {
       ctx.beginPath();
@@ -351,7 +351,7 @@ export function render(nowMs = performance.now()) {
   document.getElementById("btn-rotate-ccw").hidden = !selectedNode;
   document.getElementById("btn-rotate-cw").hidden = !selectedNode;
   document.getElementById("btn-add-input").hidden =
-    !selectedNode || !["and", "or", "xor"].includes(selectedNode.type);
+    !selectedNode || !["and", "or", "xor", "nand", "nor", "xnor"].includes(selectedNode.type);
   document.getElementById("btn-bundle").hidden = selectedWireIndices.size < 2;
   document.getElementById("btn-unbundle").hidden =
     ![...selectedWireIndices].some((index) => app.wires[index]?.bundleId !== undefined);

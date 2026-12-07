@@ -117,10 +117,13 @@ function circuitToVerilog(circuit, moduleName, isTop) {
     const id = node.id;
     const last = node.pins.length - 1;
     switch (node.type) {
-      case "and": case "or": case "xor": {
-        const op = { and: "&", or: "|", xor: "^" }[node.type];
+      case "and": case "or": case "xor":
+      case "nand": case "nor": case "xnor": {
+        const op = { and: "&", or: "|", xor: "^", nand: "&", nor: "|", xnor: "^" }[node.type];
+        const inverted = node.type === "nand" || node.type === "nor" || node.type === "xnor";
         const ins = node.pins.slice(0, -1).map((_, i) => P(node, i));
-        body.push(`assign ${P(node, last)} = ${ins.join(` ${op} `)};`);
+        const expr = ins.join(` ${op} `);
+        body.push(`assign ${P(node, last)} = ${inverted ? `~(${expr})` : expr};`);
         break;
       }
       case "not":
