@@ -1,5 +1,6 @@
 // Main render loop.
 
+import { WAVE } from "./waveform.js";
 import { app, camera, interaction, selectedNodeIds, selectedWireIndices } from "./app.js";
 import { GRID, MAX_NETS, STATE_COLORS, STATE_ONE, STATE_Z } from "./constants.js";
 import { getConnectionDiagnostics, updateDiagnosticsPanel } from "./diagnostics.js";
@@ -82,6 +83,7 @@ export function render(nowMs = performance.now()) {
 
   // Wires colored by live Wasm net state
   const bundleLabels = new Map();
+  const showCritical = WAVE.open && WAVE.showCritical;
   for (let i = 0; i < app.wires.length; i++) {
     const w = app.wires[i];
     const fromPosition = getWireEndpointPosition(w, "from");
@@ -106,7 +108,7 @@ export function render(nowMs = performance.now()) {
       label.y += (fromPosition.y + toPosition.y) / 2;
     } else {
       drawWire(w, "#020617", selected ? 8 : 6);
-      if (app.CRITICAL.nets.has(w.netId)) {
+      if (showCritical && app.CRITICAL.nets.has(w.netId)) {
         drawWire(w, "#020617", 8);
         drawWire(w, "#f0cf65", selected ? 6 : 4);
       } else {
@@ -165,7 +167,7 @@ export function render(nowMs = performance.now()) {
   // Nodes & pins
   for (const node of app.nodes) {
     const hasDiagnostic = diagnosticNodeIds.has(node.id);
-    const isCritical = app.CRITICAL.nodes.has(node.id);
+    const isCritical = showCritical && app.CRITICAL.nodes.has(node.id);
     ctx.strokeStyle = hasDiagnostic
       ? "#ef4444"
       : isCritical

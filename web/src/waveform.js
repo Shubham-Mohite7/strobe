@@ -13,6 +13,8 @@ export const WAVE = { open: false, height: 220, ticksPerPx: 0.25, scrollT: 0, fo
                cursorT: null, rowH: 26, nameW: 150, breakpoints: [] };
 
 // --- Floating, movable, dockable waveform window ---
+
+WAVE.showCritical = false;
 const WAVE_KEY = "strobe-wave-rect";
 const WAVE_MIN = { w: 320, h: 120 };
 Object.assign(WAVE, { docked: true, rect: { x: 0, y: 0, w: 760, h: 220 } });
@@ -34,6 +36,7 @@ Object.assign(waveDrawer.style, {
 waveDrawer.innerHTML = `
   <div id="wave-head" style="display:flex;align-items:center;gap:8px;padding:3px 8px;font:11px monospace;color:#e8e2d0;cursor:grab;user-select:none;flex:none;border-bottom:1px solid #3a3314">
     <span>WAVEFORM</span>
+    <button id="wave-critical" type="button">Show critical</button>
     <button id="wave-follow" type="button">Follow</button>
     <button id="wave-clear" type="button">Clear</button>
     <select id="wave-break-signal" title="Watched signal"></select>
@@ -139,6 +142,12 @@ waveDrawer.querySelector("#wave-dock").onclick = () => {
   layoutWave();
   saveWave();
 };
+
+waveDrawer.querySelector("#wave-critical").onclick = (e) => {
+  WAVE.showCritical = !WAVE.showCritical;
+  e.currentTarget.textContent = WAVE.showCritical ? "Hide critical" : "Show critical";
+};
+
 waveDrawer.querySelector("#wave-close").onclick = () => setWaveOpen(false);
 
 export function pinLabel(node, pin) {

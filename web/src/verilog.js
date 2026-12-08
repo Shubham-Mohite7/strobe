@@ -171,17 +171,10 @@ function circuitToVerilog(circuit, moduleName, isTop) {
         break;
       }
       case "jkff": {
-        regs.push(`reg r${id} = 1'b0;`);
-        body.push(
-          `always @(${node.risingEdge ? "posedge" : "negedge"} ${P(node, 2)})`,
-          `  case ({${P(node, 0)}, ${P(node, 1)}})`,
-          `    2'b01: r${id} <= 1'b0;`,
-          `    2'b10: r${id} <= 1'b1;`,
-          `    2'b11: r${id} <= ~r${id};`,
-          `    default: ;`,
-          `  endcase`
-        );
-        body.push(`assign ${P(node, 3)} = r${id};`, `assign ${P(node, 4)} = ~r${id};`);
+        const j = P(node, 0), k = P(node, 1), r = `r${id}`;
+        regs.push(`reg ${r} = 1'b0;`);
+        body.push(`always @(${node.risingEdge ? "posedge" : "negedge"} ${P(node, 2)}) ${r} <= (${j} & ~${r}) | (~${k} & ${r});`);
+        body.push(`assign ${P(node, 3)} = ${r};`, `assign ${P(node, 4)} = ~${r};`);
         break;
       }
       case "memory": {

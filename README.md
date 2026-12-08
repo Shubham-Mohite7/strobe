@@ -1,17 +1,19 @@
 # Strobe
 
-Strobe is a browser-based digital logic simulator. You draw circuits on a grid-snapped canvas, and a Rust simulation core compiled to WebAssembly runs them. It supports reusable hierarchical modules, a startup-loaded standard library, JSON save and load, and export to Verilog.
+Strobe is a browser-based digital logic simulator. You draw circuits on a grid-snapped canvas, and a Rust simulation core compiled to WebAssembly runs them. It supports reusable hierarchical modules, a startup-loaded standard library, a waveform viewer, scripted testbenches, JSON save and load, and Verilog import and export.
 
 ## Features
 
 - 4-state logic (0, 1, X, Z) with multi-driver net resolution, so bus contention shows up as X and tri-state buses work.
 - Discrete-event simulation with per-primitive propagation delays and inertial-delay glitch filtering.
 - Live wire coloring by signal state, with connection diagnostics that flag undriven inputs and let you click to locate them.
+- A dockable waveform viewer with breakpoints, glitch markers and jump-to-tick.
+- Critical path delay readout, with an optional highlight on the schematic.
 - Reusable modules with named input, output and inout ports, nestable up to 64 levels deep. The hierarchy is flattened before simulation.
 - A standard library loaded from a JSON file at startup.
 - Save, load and merge circuits as JSON.
 - Scripted testbenches with timed input stimulus and expected-signal checks; testbenches are saved with circuit projects.
-- Verilog export.
+- Verilog import and export.
 - Canvas notes for annotating a design.
 
 ## Components
@@ -19,7 +21,7 @@ Strobe is a browser-based digital logic simulator. You draw circuits on a grid-s
 | Category | Components |
 | --- | --- |
 | Sources | Switch (latching), push button (momentary, active-high or active-low), power (constant 1), ground (constant 0), clock |
-| Gates | AND, OR, XOR (each with a variable number of inputs), NOT, tri-state buffer |
+| Gates | AND, OR, XOR, NAND, NOR, XNOR (each with a variable number of inputs), NOT, tri-state buffer |
 | Combinational blocks | Half adder, 2:1 mux |
 | Sequential | D flip-flop, JK flip-flop (with Q and Q'), D latch, RAM (1 to 12 address bits, 1 to 16 data bits, optional hex initializer) |
 | Output | Single-bit output indicator, hex-capable seven-segment display (4 inputs), 8x8 or 16x16 pixel matrix |
@@ -33,7 +35,9 @@ The exact file names depend on your setup. The parts the code expects are:
 
 ```
 index.html          Toolbar, dialogs and canvas element
-main.js             Editor, schematic model, flattening and Verilog export
+Editor modules      app.js, sim.js, draw.js, waveform.js, netlist.js,
+                    project.js, serialization.js, history.js and others
+verilog-import.js   Verilog parser, one level above the editor modules
 src/lib.rs          Simulation core (logic, nets, primitives, event queue)
 src/wasm.rs         wasm-bindgen wrapper (WasmCircuitSim)
 pkg/                Generated WebAssembly package (strobe.js and the .wasm file)
@@ -70,6 +74,7 @@ The tests cover bus contention, inertial delay, multi-input gates, flip-flops, l
 
 - Click a toolbar button to add a component, drag it to move it, and click a switch to toggle it.
 - Hold a push button's mouse press to drive it, and release to let it return to idle. Shift-click selects a button without pressing it.
+- Select a multi-input gate to add more inputs.
 - Drag from a pin to start a wire. Drop on another pin to connect, or on the grid to leave a free endpoint that you can drag later.
 - Double-click a wire segment to add a bend, then drag the handles that appear on selected wires to reroute.
 - Scroll to zoom and drag empty canvas to pan.
@@ -99,6 +104,21 @@ The tests cover bus contention, inertial delay, multi-input gates, flip-flops, l
 | ? | Toggle the help panel |
 
 Shift-click adds or removes components from the selection, and Ctrl/Cmd-click does the same for wires.
+
+## Waveform viewer
+
+Open the waveform window from the toolbar. Right-click a pin or a connected wire and choose **Add to Waveform** to watch it.
+
+- Click in the plot to jump to that tick.
+- Scroll to zoom the time axis, and Shift-scroll to pan. **Follow** returns to the current time.
+- Pick a watched signal and a condition (rises, falls, becomes X, becomes Z), then click **Break** to add a breakpoint. **Run to** plays until a breakpoint is hit.
+- Pulses shorter than 2 ticks are marked in pink.
+- Drag the header to float the window, drop it near the bottom edge to dock it, and resize it from the bottom-right corner. Its position and size are remembered.
+- **Clear** removes all watched signals and breakpoints.
+
+### Critical path
+
+The window header shows the critical path delay in ticks. Click **Show critical** to highlight that path in gold on the schematic. The highlight is off by default and hidden while the window is closed.
 
 ## Modules
 
@@ -156,6 +176,12 @@ Library modules use the `std_` prefix. The current modules are:
 
 Do not rename or remove ports on library modules once other modules or saved projects use them.
 
+## Verilog import
+
+Use the Verilog import button to load a `.v` or `.verilog` file. The result is added to the current workspace, and it can instantiate standard library modules. Errors report a line number, and warnings are written to the browser console.
+
+Only a subset of Verilog is supported. Procedural code is limited to `begin`/`end`, `if`/`else` and assignments, so `case` is rejected. An exported file is not guaranteed to import again, particularly if it uses clocks or RAM.
+
 ## Verilog export
 
 Use the Verilog export button to write `strobe-circuit.v`. Library modules are left out by default. Shift-click to include them, which gives a self-contained file for a simulator.
@@ -164,6 +190,7 @@ How the circuit maps to Verilog:
 
 - Each module becomes a `module`, emitted in dependency order, and the top circuit becomes `module top`.
 - In `top`, switches and buttons become input ports (`sw<id>`, `btn<id>`), and outputs and seven-segment pins become output ports (`out<id>`, `seg<id>_d<n>`).
+- Inside other modules, switches become constants at their current value and buttons become constants at their idle value.
 - Gates, tri-state buffers, muxes and adders become `assign` statements.
 - Flip-flops and latches become `always` blocks writing a private `reg`, initialized to 0 to match the simulator.
 - RAM becomes a `reg` array with a combinational read and a rising-edge write.
