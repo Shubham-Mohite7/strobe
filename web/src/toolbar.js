@@ -18,6 +18,7 @@ import {
   createSwitchNode,
 } from "./nodes.js";
 import { exportCircuitFile, importCircuitFile } from "./project.js";
+import { toggleTheme } from "./theme.js";
 
 const fileMenu = document.getElementById("file-menu");
 document.addEventListener("pointerdown", (e) => {
@@ -98,3 +99,6 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "?") setHelpOpen(helpPanel.hidden);
   else if (e.key === "Escape" && !helpPanel.hidden) setHelpOpen(false);
 });
+
+// Theme toggle button
+document.getElementById("btn-theme")?.addEventListener("click", toggleTheme);

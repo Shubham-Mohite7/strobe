@@ -17,6 +17,32 @@
         --danger: #b4443a;
         --palette-w: 180px;
       }
+
+      /* Light theme */
+      [data-theme="light"] {
+        --bg: #ffffff;
+        --surface: rgba(255, 255, 255, 0.9);
+        --line: #e0e0e0;
+        --gold: #b8860b;
+        --gold-bright: #d4a017;
+        --gold-dim: #8b6914;
+        --text: #333333;
+        --text-dim: #666666;
+        --danger: #d32f2f;
+      }
+
+      /* High contrast theme */
+      [data-theme="high-contrast"] {
+        --bg: #000000;
+        --surface: #000000;
+        --line: #ffffff;
+        --gold: #ffff00;
+        --gold-bright: #ffffff;
+        --gold-dim: #cccc00;
+        --text: #ffffff;
+        --text-dim: #cccccc;
+        --danger: #ff0000;
+      }
       * { box-sizing: border-box; }
       html, body {
         margin: 0;
@@ -236,6 +262,17 @@
         color: var(--gold-bright);
         border-color: var(--gold-dim);
         background: rgba(212, 175, 55, 0.1);
+      }
+
+      /* Theme toggle button */
+      #btn-theme {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #btn-theme::before {
+        content: "🌓";
+        font-size: 14px;
       }
       select {
         background: transparent;
@@ -678,6 +715,9 @@
             </div>
           </details>
           <input id="file-import" type="file" accept=".json,application/json" hidden />
+        </div>
+        <div class="control-group" aria-label="Theme">
+          <button id="btn-theme" type="button" title="Toggle theme">Theme</button>
         </div>
         <div id="sub-bar">
           <div id="selection-bar" role="toolbar" aria-label="Selection actions">
