@@ -1,0 +1,15 @@
+{
+  "name": "strobe",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "strobe_bg.wasm",
+    "strobe.js",
+    "strobe.d.ts"
+  ],
+  "main": "strobe.js",
+  "types": "strobe.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
