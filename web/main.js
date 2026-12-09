@@ -8,6 +8,7 @@ import { loadStdlib } from "./src/project.js";
 import { render } from "./src/render.js";
 import { EMBED, enterEmbedMode, loadFromHash } from "./src/share.js";
 import { rebuildWasmAndDriveSwitches } from "./src/sim.js";
+import { toggleTheme } from "./src/theme.js";
 
 // Feature modules: importing them attaches their toolbar / canvas / keyboard listeners.
 import "./src/toolbar.js";
