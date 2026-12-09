@@ -162,6 +162,15 @@ Library modules use the `std_` prefix. The current modules are:
 
 | Module | Description |
 | --- | --- |
+| `std_Mux4to1` | 4-to-1 multiplexer. Inputs D0-D3 and select lines S0-S1; output Y. |
+| `std_DeMux1to2` | 1-to-2 demultiplexer. Inputs D and S; outputs I0-I1. |
+| `std_Decoder2to4` | Enabled 2-to-4 decoder. Inputs I0-I1 and EN; outputs Y0-Y3. |
+| `std_Decoder3to8` | 3-to-8 decoder. Inputs A-C; outputs Y0-Y7. |
+| `std_Comparator4` | 4-bit comparator. Inputs A0-A3 and B0-B3; outputs A_Eq_B, A_Gt_B and A_Lt_B. |
+| `std_TFF` | T flip-flop. Inputs CLK and T; outputs Q and Q_. |
+| `std_DeMux1to4` | 1-to-4 demultiplexer. Inputs D and select lines S0-S1; outputs I0-I3. |
+| `std_Mux8to1` | 8-to-1 multiplexer. Inputs D0-D7 and select lines S0-S2; output Y. |
+| `std_SyncCounter4` | 4-bit synchronous counter. Input CLK; outputs Q0-Q3. |
 | `std_FullAdder` | Full adder. Inputs A, B, Cin. Outputs S, Cout. |
 | `std_Adder4` | 4-bit ripple-carry adder. Inputs A0-A3, B0-B3, Cin. Outputs S0-S3, Cout. |
 | `std_Register4` | 4-bit latch-based register. Inputs D0-D3, W (write enable), R (read gate). Outputs O0-O3. |
