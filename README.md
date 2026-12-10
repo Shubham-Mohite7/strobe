@@ -68,6 +68,16 @@ cargo test
 
 The tests cover bus contention, inertial delay, multi-input gates, flip-flops, latches, a JK-based counter, RAM, the pixel matrix, bus operations and module elaboration.
 
+### Running the Verilog tests
+
+Install [Icarus Verilog](https://steveicarus.github.io/iverilog/) (`iverilog` and `vvp`), then run:
+
+```
+bash tests/run.sh
+```
+
+The runner compiles and executes each testbench under `tests/`. The same suite runs on pushes and pull requests in GitHub Actions.
+
 ## Using the editor
 
 ### Basics

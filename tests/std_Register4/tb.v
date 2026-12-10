@@ -49,7 +49,7 @@ module tb;
     check(4'b1111, "transparent follow");
 
     if (errors == 0) $display("PASS: Register4");
-    else $display("%0d failures", errors);
+    else $fatal(1, "%0d failures", errors);
     $finish;
   end
 endmodule

@@ -19,7 +19,7 @@ module tb;
       end
     end
     if (errors == 0) $display("PASS: all 4 cases");
-    else $display("%0d failures", errors);
+    else $fatal(1, "%0d failures", errors);
     $finish;
   end
 endmodule
