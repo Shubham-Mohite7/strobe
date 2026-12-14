@@ -1,5 +1,9 @@
 # Strobe
 
+[![Verilog Tests](https://github.com/SickleFire/strobe/actions/workflows/verilog-tests.yml/badge.svg)](https://github.com/SickleFire/strobe/actions/workflows/verilog-tests.yml)
+[![Deploy to GitHub Pages](https://github.com/SickleFire/strobe/actions/workflows/deploy.yml/badge.svg)](https://github.com/SickleFire/strobe/actions/workflows/deploy.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
+
 Strobe is a browser-based digital logic simulator. You draw circuits on a grid-snapped canvas, and a Rust simulation core compiled to WebAssembly runs them. It supports reusable hierarchical modules, a startup-loaded standard library, a waveform viewer, scripted testbenches, JSON save and load, and Verilog import and export.
 
 ## Features
